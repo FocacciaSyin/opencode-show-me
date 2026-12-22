@@ -211,14 +211,16 @@ test("底部每個快捷鍵點擊後執行對應動作", () => {
   assert.deepEqual(calls, ["F","Q"])
 })
 
-test("PgUp、PgDn 一次捲動一頁，切換頁籤回到頂端", () => {
+test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端", () => {
   const {commands,elements} = setup()
   const moves = []
-  elements().find(e => e.type === "scrollbox").props.ref({
+  const {props} = elements().find(e => e.type === "scrollbox")
+  assert.equal(props.scrollAcceleration.tick(), 3)
+  props.ref({
     viewport: {height: 12}, scrollBy: n => moves.push(n), scrollTo: n => moves.push(["top", n]),
   })
   commands["show-me.page.down"]()
   commands["show-me.page.up"]()
   commands["show-me.2"]()
-  assert.deepEqual(moves, [12, -12, ["top", 0]])
+  assert.deepEqual(moves, [6, -6, ["top", 0]])
 })

@@ -9,6 +9,8 @@ type Saved = { summary?: Summary; child?: string; synced?: string }
 type View = { tab?: number; notice?: string; chat?: string; draft?: string; busy?: boolean }
 const name = "show-me"
 const tabs = ["圖解", "摘要", "追問"]
+// 滾輪一格捲 3 行，和 OpenCode 主對話的預設相同；元件本身的預設只有 1 行。
+const wheel = { tick: () => 3, reset() {} }
 
 export default Plugin.define({
   id: "opencode-show-me",
@@ -157,7 +159,8 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         update(k(), { tab })
         scroll?.scrollTo(0)
       }
-      const page = (direction: 1 | -1) => () => { scroll?.scrollBy(direction * Math.max(1, scroll.viewport.height)) }
+      // 一次只捲半頁，圖才不會被跳過或從中間切斷後接不上。
+      const page = (direction: 1 | -1) => () => { scroll?.scrollBy(direction * Math.max(1, Math.floor(scroll.viewport.height / 2))) }
       const actions = [
         ...tabs.map((_, i) => () => select(i)),
         () => ask(props.id), () => refresh(props.id, true),
@@ -204,7 +207,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
               fg={(views()[k()]?.tab ?? 0) === i ? ctx.theme.text.base : ctx.theme.text.muted}>{i+1} {label}</text>)}
           </box>
         </box>
-        <scrollbox ref={(value: ScrollBoxRenderable) => { scroll = value }} flexGrow={1} flexShrink={1} flexBasis={0} minHeight={0}>
+        <scrollbox ref={(value: ScrollBoxRenderable) => { scroll = value }} scrollAcceleration={wheel} flexGrow={1} flexShrink={1} flexBasis={0} minHeight={0}>
           <Show when={diagram()} fallback={<text wrapMode="char">{content(props.id)}</text>}>
             <Diagram source={diagram()!}/>
           </Show>
