@@ -47,6 +47,7 @@ Smart 在面板開啟時觀察主對話，略過重複回合及單純致謝。�
 1. 取得對應版本的 OpenCode 原始碼，把 `packages/merman/src` 複製到空資料夾，安裝 `entities`、`string-width`、`@opentui/core`（版本依 OpenCode 的設定）。
 2. 新增 `entry.ts`，匯出 `./src/markdown.js` 的 `createMermaidMarkdownRenderer` 與 `./src/palette.js` 的 `resolveOpenCodeDiagramPalette`。
 3. 執行 `bun build entry.ts --target=node --format=esm --minify --external @opentui/core --outfile merman.js`，保留檔案開頭的來源註記並更新版本。
+4. 把檔案裡所有的 `from"@opentui/core"` 改成 `from "@opentui/core"`（補一個空白）。OpenCode 靠這個空白辨認匯入；少了它，滑鼠停在圖上時滾輪會沒反應。
 
 ## 開發驗證
 

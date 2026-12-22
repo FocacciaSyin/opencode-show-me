@@ -224,3 +224,10 @@ test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端",
   commands["show-me.2"]()
   assert.deepEqual(moves, [6, -6, ["top", 0]])
 })
+
+// OpenCode 只認得 from 後面有空白的匯入；少了空白會載入另一份 OpenTUI，滑鼠停在圖上時滾輪就沒反應。
+test("圖表渲染器的匯入寫法能被 OpenCode 換成內建的 OpenTUI", () => {
+  const source = readFileSync(new URL("./vendor/merman.js", import.meta.url), "utf8")
+  assert.match(source, /from\s+"@opentui\/core"/)
+  assert.doesNotMatch(source, /from"@opentui\/core"/)
+})
