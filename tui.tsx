@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { SyntaxStyle } from "@opentui/core"
+import { SyntaxStyle, type ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js"
 import { clean, parseSummary, shouldUpdate, summaryModel, visualHint, visualMarkdown } from "./summary.ts"
 import { createMermaidMarkdownRenderer, resolveOpenCodeDiagramPalette } from "./vendor/merman.js"
@@ -15,7 +15,6 @@ export default Plugin.define({
   setup(ctx) {
     const [saved, save] = ctx.storage.store<Record<string, Saved>>("sessions", { initial: {} })
     const [views, setViews] = createSignal<Record<string, View>>({})
-    const [plain, setPlain] = createSignal(false)
     const jobs = new Map<string, AbortController>()
     const session = ctx.data.session
     const panel = ctx.ui.panel
@@ -153,14 +152,22 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
     }
     function Body(props: { id: string; close(): void; expand(): void }) {
       const k = () => key(props.id)
-      const select = (tab: number) => update(k(), { tab })
+      let scroll: ScrollBoxRenderable | undefined
+      const select = (tab: number) => {
+        update(k(), { tab })
+        scroll?.scrollTo(0)
+      }
+      const page = (direction: 1 | -1) => () => { scroll?.scrollBy(direction * Math.max(1, scroll.viewport.height)) }
       const actions = [
         ...tabs.map((_, i) => () => select(i)),
         () => ask(props.id), () => refresh(props.id, true),
-        () => { setPlain(p => !p) }, props.expand, props.close,
+        props.expand, props.close,
       ]
-      ctx.keymap.layer(() => ({ commands: ["1","2","3","a","r","t","f","q"].map((bind, i) =>
-        ({ id: `show-me.${bind}`, bind, run: actions[i] })) }))
+      ctx.keymap.layer(() => ({ commands: [
+        ...["1","2","3","a","r","f","q"].map((bind, i) => ({ id: `show-me.${bind}`, bind, run: actions[i] })),
+        { id: "show-me.page.up", bind: "pageup,kppageup", run: page(-1) },
+        { id: "show-me.page.down", bind: "pagedown,kppagedown", run: page(1) },
+      ] }))
       createEffect(() => {
         const id = props.id
         session.message.list(id).length
@@ -189,7 +196,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
       return <box flexDirection="column" width="100%" height="100%" minHeight={0} paddingTop={1} paddingBottom={1} paddingLeft={1} paddingRight={3}>
         <box flexDirection="column" flexShrink={0} marginBottom={1}>
           <box flexDirection="row" height={1} justifyContent="space-between" gap={2}>
-            <text fg={ctx.theme.text.base} wrapMode="none" flexShrink={0}>{plain() ? "" : "\uf06e  "}Show Me</text>
+            <text fg={ctx.theme.text.base} wrapMode="none" flexShrink={0}>{"\uf06e  "}Show Me</text>
             <text fg={ctx.theme.text.muted} wrapMode="none" truncate>{status()}</text>
           </box>
           <box flexDirection="row" height={1} gap={2} marginTop={1}>
@@ -197,7 +204,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
               fg={(views()[k()]?.tab ?? 0) === i ? ctx.theme.text.base : ctx.theme.text.muted}>{i+1} {label}</text>)}
           </box>
         </box>
-        <scrollbox flexGrow={1} flexShrink={1} flexBasis={0} minHeight={0}>
+        <scrollbox ref={(value: ScrollBoxRenderable) => { scroll = value }} flexGrow={1} flexShrink={1} flexBasis={0} minHeight={0}>
           <Show when={diagram()} fallback={<text wrapMode="char">{content(props.id)}</text>}>
             <Diagram source={diagram()!}/>
           </Show>
@@ -206,7 +213,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
           </Show>
         </scrollbox>
         <box flexDirection="row" flexShrink={0} columnGap={2} flexWrap="wrap" marginTop={1}>
-          {["A 追問","R 刷新","T 文字","F 全螢幕","Q 關閉"].map((label,i) =>
+          {["A 追問","R 刷新","F 全螢幕","Q 關閉"].map((label,i) =>
             <box flexDirection="row" height={1} flexShrink={0} onMouseDown={actions[i+3]}>
               <text fg={ctx.theme.text.base} wrapMode="none">{label.slice(0, 1)}</text>
               <text fg={ctx.theme.text.muted} wrapMode="none">{label.slice(1)}</text>
@@ -232,8 +239,10 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
     return () => {
       for (const job of jobs.values()) job.abort()
       // 畫面還在用樣式時不能釋放；最多等 1 秒就讓卸載繼續，樣式留到閒置後再釋放。
-      const released = ctx.renderer.idle().catch(() => {}).then(() => syntaxStyle.destroy())
-      return Promise.race([released, new Promise<void>(resolve => setTimeout(resolve, 1000))])
+      const released = ctx.renderer.idle().catch(() => {}).then(() => syntaxStyle.destroy()).catch(() => {})
+      let timer: ReturnType<typeof setTimeout>
+      const timeout = new Promise<void>(resolve => { timer = setTimeout(resolve, 1000) })
+      return Promise.race([released, timeout]).finally(() => clearTimeout(timer))
     }
   },
 })

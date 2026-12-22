@@ -50,7 +50,7 @@ test("圖文混排保持原樣，單張圖補上圍欄，舊版純文字不當�
   assert.equal(visualMarkdown("首頁\n  |\n  v"), undefined)
 })
 
-test("沒有 low 可選時保留目前的思考強度", () => {
+test("沒有更輕的強度可選時保留目前的思考強度", () => {
   const model = { id: "m", providerID: "p", variant: "high" }
   assert.deepEqual(summaryModel(() => model, ["high"]), model)
 })

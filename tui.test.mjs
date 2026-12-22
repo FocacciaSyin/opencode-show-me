@@ -20,7 +20,7 @@ function setup() {
       createMermaidMarkdownRenderer: (renderer,options) => ({renderer,...options}),
       resolveOpenCodeDiagramPalette: (theme,mode) => ({theme,mode}),
     },
-    "@opentui/core": { SyntaxStyle: { fromStyles: () => ({ destroy: () => { lifecycle.push("destroy") } }) } },
+    "@opentui/core": { SyntaxStyle: { fromStyles: () => ({ destroy: () => { lifecycle.push("destroy"); if (state.destroyError) throw Error("destroy") } }) } },
     "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect() {},
       Show: ({when,fallback,children}) => when ? children : fallback },
   }
@@ -60,11 +60,11 @@ function setup() {
     },
   })
   slots.app()
-  const panel = () => [slots["session.panel"]({name:"show-me",sessionID:"a"})].flat(Infinity)
+  const panel = extra => [slots["session.panel"]({name:"show-me",sessionID:"a",...extra})].flat(Infinity)
   panel()
   // 展開面板上所有元素，方便檢查實際顯示了哪些元件。
-  const elements = (nodes = panel()) => nodes.flat(Infinity).flatMap(n => n?.type ? [n, ...elements(n.children)] : [])
-  return {renderer, theme, elements, showVisual:commands["show-me.1"], showSummary:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
+  const elements = (nodes, extra) => (nodes ?? panel(extra)).flat(Infinity).flatMap(n => n?.type ? [n, ...elements(n.children)] : [])
+  return {commands, renderer, theme, elements, showVisual:commands["show-me.1"], showSummary:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
 }
 
 test("瀏覽不建立、同時送出只建立一次、跨專案分開", async () => {
@@ -189,4 +189,36 @@ test("畫面一直不閒置時卸載不會卡住，閒置後才釋放樣式", as
   idle.resolve()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(lifecycle, ["destroy"])
+})
+
+test("釋放樣式出錯時不影響外掛卸載", async () => {
+  const {cleanup,idle,lifecycle,state} = setup()
+  state.destroyError = true
+  idle.resolve()
+  await cleanup()
+  assert.deepEqual(lifecycle, ["destroy"])
+})
+
+test("底部每個快捷鍵點擊後執行對應動作", () => {
+  const {elements} = setup()
+  const calls = []
+  const bar = elements(undefined, {close: () => calls.push("Q"), toggleFullscreen: () => calls.push("F")})
+    .filter(e => e.type === "box" && e.props?.onMouseDown)
+  const label = e => e.children.map(c => c.children.join("")).join("")
+  assert.deepEqual(bar.map(label), ["A 追問","R 刷新","F 全螢幕","Q 關閉"])
+  bar[2].props.onMouseDown()
+  bar[3].props.onMouseDown()
+  assert.deepEqual(calls, ["F","Q"])
+})
+
+test("PgUp、PgDn 一次捲動一頁，切換頁籤回到頂端", () => {
+  const {commands,elements} = setup()
+  const moves = []
+  elements().find(e => e.type === "scrollbox").props.ref({
+    viewport: {height: 12}, scrollBy: n => moves.push(n), scrollTo: n => moves.push(["top", n]),
+  })
+  commands["show-me.page.down"]()
+  commands["show-me.page.up"]()
+  commands["show-me.2"]()
+  assert.deepEqual(moves, [12, -12, ["top", 0]])
 })

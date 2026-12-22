@@ -7,14 +7,14 @@ OpenCode sidebar for conversation summaries, visual explanations, and follow-up 
 
 使用 OpenCode V2。在本機保留此外掛目錄，備份 `~/.config/opencode/cli.json`，在既有 `plugins` 陣列追加此外掛目錄的絕對 `file:///` URI。Windows 範例：`"file:///C:/tools/opencode-show-me"`。保留其他項目，儲存後可用 `/reload` 重新載入。移除時只刪除這一項，原有對話及本機摘要快取會保留。
 
-在已有對話中執行 `/show-me`。面板取得焦點後可用以下按鍵：
+在已有對話中執行 `/show-me`。標題圖示需要終端機使用 Nerd Fonts 字型。面板取得焦點後可用以下按鍵：
 
 | 按鍵 | 功能 |
 | --- | --- |
 | `1` / `2` / `3` | 圖解（預設）、摘要、追問 |
 | `A` | 提問；主輸入框也可用 `/sm-ask` |
 | `R` | 重新生成摘要與圖解 |
-| `T` | 切換 Nerd Fonts 圖示與純文字 |
+| `PgUp` / `PgDn` | 上下捲動一頁 |
 | `F` / `Q` | 切換全螢幕、關閉面板 |
 
 Smart 在面板開啟時觀察主對話，略過重複回合及單純致謝。更新預設使用當前模型，並把思考強度（variant）降為 `low` 以縮短等待；模型沒有 `low` 時改用更輕的 `minimal` 或 `none`，都沒有則維持不變，可能產生額外費用；追問沿用當前模型與思考強度。`show-me` Skill 可用時會提供圖解指引；未安裝時照常產生圖解，並在圖解下方提示。摘要和追問可能把最近 16,000 字元的可見對話及上一份摘要送給模型。長對話可能遺漏較早內容。常見金鑰會遮蔽，仍請避免在敏感對話使用。
