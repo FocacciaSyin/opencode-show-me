@@ -289,8 +289,17 @@ test("主對話自動更新時，追問頁仍顯示已收進", async t => {
   assert.equal(bottom({elements}).props.fg, "green")
   wait.reject(Error("stop"))
   await new Promise(resolve => setImmediate(resolve))
-  // 自動更新失敗只在標題列說明，不影響已收進的狀態。
-  assert.equal(elements().some(e => e.type === "text" && e.children.includes("尚未更新，按 R 重試")), true)
+  // 自動更新失敗只在標題列說明，不影響已收進的狀態；之後成功也一樣。
+  const retry = () => elements().some(e => e.type === "text" && e.children.includes("尚未更新，按 R 重試"))
+  assert.equal(retry(), true)
+  assert.equal(bottom({elements}).props.fg, "green")
+  state.generate = async () => ({text: JSON.stringify({goal:"新",decisions:"D",delta:"E",visual:"V"})})
+  t.mock.timers.enable({apis: ["setTimeout"]})
+  effects[0]()
+  t.mock.timers.tick(350)
+  t.mock.timers.reset()
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(retry(), false)
   assert.equal(bottom({elements}).props.fg, "green")
 })
 
@@ -324,11 +333,81 @@ test("自動更新途中主對話又開始回答，這時按 R 不會被忘記",
   }
 })
 
-test("舊版收過的結論沒有時間紀錄，不會說成還沒收", async () => {
-  const {ask,saved,elements} = setup()
+// 整理還在跑時（自動或按 R 都算），追問或主對話又在回答，這時按 R 都要在答完後收錄。
+for (const running of ["自動更新", "手動刷新"]) for (const busy of ["追問", "主對話"]) {
+  test(`${running}途中${busy}正在回答，這時按 R 不會被忘記`, async t => {
+    const {ask,refresh,state,saved,generated,elements,effects} = setup()
+    const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)) }
+    const auto = async () => {
+      t.mock.timers.enable({apis: ["setTimeout"]})
+      effects[0]()
+      t.mock.timers.tick(350)
+      t.mock.timers.reset()
+      await flush()
+    }
+    const reply = discussion => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion})})
+    state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+    await ask()
+    const first = Promise.withResolvers()
+    state.generate = () => first.promise
+    if (running === "自動更新") await auto()
+    else { void refresh(); await flush() }
+    assert.equal(generated.length, 1)
+    const wait = Promise.withResolvers()
+    let pending
+    if (busy === "追問") { state.wait = wait.promise; pending = ask(); await flush() }
+    else state.status = "running"
+    await refresh()
+    const later = busy + "答完後會自動整理"
+    const shown = () => elements().some(e => e.type === "text" && e.children.includes(later))
+    assert.equal(shown(), true)
+    // 先前那次就算晚一點才回來，也不能蓋掉提示或寫入結果。
+    state.generate = async () => reply("採用甲案")
+    if (busy === "主對話") {
+      first.resolve(reply("過期的結論"))
+      await flush()
+      assert.equal(shown(), true)
+      assert.equal(saved['["one","a"]'].summary, undefined)
+      state.status = "idle"
+      await auto()
+    } else {
+      wait.resolve()
+      await pending
+      await flush()
+    }
+    assert.equal(generated.length, 2)
+    assert.match(generated[1].prompt, /"talk"/)
+    assert.equal(saved['["one","a"]'].summary.discussion, "採用甲案")
+    assert.equal(bottom({elements}).props.fg, "green")
+  })
+}
+
+test("按 R 失敗後自動更新成功，追問頁不再說尚未更新", async t => {
+  const {ask,refresh,state,elements,effects} = setup()
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  await ask()
+  state.generate = async () => { throw Error("generate") }
+  await refresh()
+  assert.deepEqual(bottom({elements}).children, ["尚未更新，按 R 重試"])
+  state.generate = async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V"})})
+  t.mock.timers.enable({apis: ["setTimeout"]})
+  effects[0]()
+  t.mock.timers.tick(350)
+  t.mock.timers.reset()
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(bottom({elements}).children, ["這段追問還沒收進摘要，談完按 R"])
+})
+
+test("舊版收過的結論沒有時間紀錄，不會說成還沒收；再按 R 會補上", async () => {
+  const {ask,refresh,state,saved,elements} = setup()
   await ask()
   saved['["one","a"]'].summary = {goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案",source:"a1",time:0,skill:true}
   assert.deepEqual(bottom({elements}).children, ["已有討論結論；有新內容要收時按 R"])
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  state.generate = async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案"})})
+  await refresh()
+  assert.equal(saved['["one","a"]'].collected.id, "msg")
+  assert.equal(bottom({elements}).props.fg, "green")
 })
 
 test("追問頁說明最新的追問是否已收進摘要，重新開啟後仍看得到", async () => {

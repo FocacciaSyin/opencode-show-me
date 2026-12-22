@@ -39,11 +39,9 @@ export default Plugin.define({
     function update(k: string, patch: View) {
       setViews(old => ({ ...old, [k]: { ...old[k], ...patch } }))
     }
-    // 標題列顯示所有整理進度；追問頁底部只顯示按 R 的，自動更新不收追問，不該蓋掉收錄狀態。
+    // 標題列顯示所有整理進度；追問頁底部只顯示按 R 的。自動更新不收追問，開始後底部就回到是否已收進的狀態。
     function report(k: string, manual: boolean, notice: string) {
-      if (manual) update(k, { notice, collecting: notice })
-      // 自動更新途中按過 R 時，保留「稍後會整理」的提示。
-      else if (!waiting.has(k)) update(k, { notice })
+      update(k, { notice, collecting: manual ? notice : "" })
     }
     function model() {
       const m = ctx.ui.model.current()
@@ -64,7 +62,12 @@ export default Plugin.define({
       const main = session.get(id)
       if (!main || main.metadata?.showMeSource || panel.current()?.sessionID !== id) return
       const k = key(id)
-      if (force) waiting.add(k)
+      if (force) {
+        // 先取消正在跑的整理；它晚點完成時才不會把這次按的 R 一起清掉。
+        jobs.get(k)?.abort()
+        jobs.delete(k)
+        waiting.add(k)
+      }
       const manual = waiting.has(k)
       if (force) update(k, { chatNotice: "" })
       const messages = session.message.list(id)
@@ -76,10 +79,9 @@ export default Plugin.define({
       if (manual && views()[k]?.busy) return report(k, manual, "追問答完後會自動整理")
       const old = saved[k]?.summary
       const question = messages.findLast(m => m.type === "user")
-      if (!force && jobs.has(k)) return
+      if (jobs.has(k)) return
       if (!manual && !shouldUpdate(old?.source ?? "", last.id,
         question?.type === "user" ? question.text : "", !!last.snapshot?.files?.length || last.content.some(c => c.type === "tool"))) return
-      jobs.get(k)?.abort()
       const job = new AbortController()
       jobs.set(k, job)
       report(k, manual, manual && saved[k]?.child ? "正在把追問收進摘要…" : "整理中…")
@@ -137,8 +139,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         const collected = asked ? { id: asked, time: Date.now() } : saved[k]?.collected
         await save(d => { if (!job.signal.aborted) d[k] = { ...d[k], summary, collected } })
         if (!job.signal.aborted) {
-          // 自動更新途中才按的 R 還沒處理，要留到下次。
-          if (manual) waiting.delete(k)
+          waiting.delete(k)
           // 收錄途中又有新追問時，這次的結果不能代表最新追問，所以不顯示。
           report(k, manual, !child || lastAsked(views()[k]?.chat) !== lastAsked(history) ? ""
             : talk && parsed.discussion ? (asked === lastAsked(history) ? collectedNotice : "已收進答完的追問，最後一題沒答完")
@@ -148,7 +149,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
       } catch {
         // 失敗後由使用者決定何時重按，避免下一次追問談到一半就被收進去。
         if (!job.signal.aborted) {
-          if (manual) waiting.delete(k)
+          waiting.delete(k)
           report(k, manual, "尚未更新，按 R 重試")
         }
       } finally {
