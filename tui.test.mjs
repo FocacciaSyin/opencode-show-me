@@ -57,7 +57,7 @@ function setup() {
       skill:{list:async()=>({data:[]})},
       experimental: { generate:{ text: args => { generated.push(args); return state.generate() } }, session: { wait: async () => { await state.wait } } },
       // 只認得追問對話；誤用主對話的識別碼時會失敗。
-      message: {list: async ({sessionID}) => state.listError || !children[sessionID] ? Promise.reject(Error("list")) : ({data:[...(state.unfinished ?? []),{type:"idle",outcome:"succeeded"},
+      message: {list: async ({sessionID}) => state.listError || !children[sessionID] ? Promise.reject(Error("list")) : ({data:[...(state.unfinished ?? []),{type:"idle",outcome:state.outcome ?? "succeeded"},
         {type:"assistant",content:[{type:"text",text:"ok"}]}, {id:"msg",type:"user",text:"\n問題：ask"}]})},
     },
   })
@@ -184,10 +184,22 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   assert.match(generated[3].prompt, /"talk":"你  ask\\n\\nok"/)
   assert.equal(saved[k].summary.discussion, "採用甲案")
   assert.equal(shown("追問沒有新重點，保留上次結論"), true)
+  // 中斷或失敗的追問也會留下結束紀錄，同樣不送出；夾在中間時不影響之後答完的。
+  const round = (question,answer,outcome) => [{type:"idle",outcome}, {type:"assistant",content:[{type:"text",text:answer}]}, {type:"user",text:"\n問題：" + question}]
+  state.unfinished = [...round("第三問","答完了","succeeded"), ...round("第二問","答到一半","interrupted")]
+  await refresh()
+  assert.match(generated[4].prompt, /"talk":"你  ask\\n\\nok\\n\\n你  第三問\\n\\n答完了"/)
+  // 全部都沒答完時不送追問，並說明保留了上次結論。
+  state.unfinished = []
+  state.outcome = "failed"
+  await refresh()
+  assert.doesNotMatch(generated[5].prompt, /"talk"/)
+  assert.equal(saved[k].summary.discussion, "採用甲案")
+  assert.equal(shown("追問沒有新重點，保留上次結論"), true)
   // 讀不到追問紀錄時保留上次摘要，不會默默丟掉結論。
   state.listError = true
   await refresh()
-  assert.equal(generated.length, 4)
+  assert.equal(generated.length, 6)
   assert.equal(saved[k].summary.discussion, "採用甲案")
 })
 
@@ -236,7 +248,7 @@ test("整理到一半主對話又有新回答時，重做仍會收進追問；�
 })
 
 test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不會重新產生", async () => {
-  const {ask,refresh,state,generated,elements} = setup()
+  const {ask,refresh,state,saved,generated,elements} = setup()
   state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
   const texts = () => elements().filter(e => e.type === "text").flatMap(e => e.children)
   const questions = () => elements().filter(e => e.type === "box" && e.props?.borderStyle).map(e => e.children[0].children[0])
@@ -258,6 +270,7 @@ test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不�
   assert.equal(generated.length, 0)
   assert.equal(texts().includes("追問答完後會自動整理"), true)
   // 失敗時保留對話並提示重試。
+  state.generate = async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案"})})
   wait.reject(Error("wait"))
   await pending
   assert.deepEqual(questions(), ["ask"])
@@ -266,6 +279,8 @@ test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不�
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
   assert.equal(generated.length, 1)
   assert.match(generated[0].prompt, /"talk"/)
+  assert.equal(saved['["one","a"]'].summary.discussion, "採用甲案")
+  assert.equal(texts().includes("結論已收進摘要"), true)
 })
 
 test("重新開啟後第一次追問，等待時仍看得到先前的對話", async () => {
@@ -429,6 +444,27 @@ test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端�
   // 追問頁停在最新的回答。
   commands["show-me.3"]()
   assert.deepEqual(moves, [6, -6, ["top", 0], ["top", Infinity]])
+})
+
+test("追問頁有對話時捲到最底，沒有對話或在其他頁時不捲", async t => {
+  const {ask,elements,effects,showVisual} = setup()
+  const moves = []
+  // 執行目前畫面最後註冊的效果，也就是捲到最底的那一個。
+  const run = () => {
+    elements().find(e => e.type === "scrollbox").props.ref({scrollTo: n => moves.push(n)})
+    t.mock.timers.enable({apis: ["setTimeout"]})
+    effects.at(-1)()
+    t.mock.timers.tick(0)
+    t.mock.timers.reset()
+  }
+  run()
+  assert.deepEqual(moves, [])
+  await ask()
+  run()
+  assert.deepEqual(moves, [Infinity])
+  showVisual()
+  run()
+  assert.deepEqual(moves, [Infinity])
 })
 
 test("捲動幅度可用外掛設定調整，填錯時用預設值", () => {
