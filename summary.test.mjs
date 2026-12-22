@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { clean, parseSummary, shouldUpdate, visualHint } from "./summary.ts"
+import { clean, isDiagram, parseSummary, shouldUpdate, summaryModel, visualHint } from "./summary.ts"
 
 test("提供圖解指引，缺失時標明技能名稱", () => {
   assert.match(visualHint({ content: "A --> B / C" }), /A --> B \/ C/)
@@ -26,4 +26,18 @@ test("圖解、決策及摘要必須同時有效", () => {
 test("過濾常見金鑰、控制字元與表情符號", () => {
   assert.equal(clean("token=abc \u0007\u{1f600}"), "[已遮蔽] ")
   assert.equal(clean("Bearer abc"), "[已遮蔽]")
+})
+
+test("去掉圖解外層圍欄，並分辨 Mermaid 與舊版純文字圖解", () => {
+  const summary = { goal: "A", decisions: "B", delta: "C", visual: "```mermaid\nflowchart LR\n  A --> B\n```" }
+  assert.equal(parseSummary(JSON.stringify(summary)).visual, "flowchart LR\n  A --> B")
+  assert.throws(() => parseSummary(JSON.stringify({ ...summary, visual: "```mermaid\n```" })))
+  assert.equal(isDiagram("flowchart LR\n  A --> B"), true)
+  assert.equal(isDiagram("stateDiagram-v2\n  [*] --> A"), true)
+  assert.equal(isDiagram("大首頁\n  |\n  v"), false)
+})
+
+test("沒有 low 可選時保留目前的思考強度", () => {
+  const model = { id: "m", providerID: "p", variant: "high" }
+  assert.deepEqual(summaryModel(() => model, ["high"]), model)
 })

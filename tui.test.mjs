@@ -10,26 +10,31 @@ function setup() {
   const code = ts.transpileModule(source, { compilerOptions: {
     jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } }).outputText
-  const slots = {}, commands = {}, saved = {}, children = {}, prompts = []
+  const slots = {}, commands = {}, saved = {}, children = {}, prompts = [], generated = [], options = {}
   const state = { id: "a", projectID: "one", model: "first", text: "ask", messages: [], drafts: [] }
   const exports = {}
   const modules = {
     "@opencode/plugin/tui": { Plugin: { define: x => x } },
     "./summary.ts": summary,
+    "./vendor/merman.js": { createMermaidMarkdownRenderer() {}, resolveOpenCodeDiagramPalette() {} },
+    "@opentui/core": { SyntaxStyle: { fromStyles: () => ({}) } },
     "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect() {} },
   }
   const React = {createElement: (type,props) => typeof type === "function" ? type(props) : null}
   Function("require","exports","React",code)(id => modules[id],exports,React)
   exports.default.setup({
+    options,
+    renderer: {},
     keymap: { layer(fn) { for (const c of fn().commands) commands[c.id] = c.run } },
     storage: { store: () => [saved, fn => fn(saved)] },
     ui: {
       slot: s => { slots[s.append] = s.render },
       panel: { open: () => true, current: () => ({ sessionID: state.id }) },
-      model: { current: () => state.model && ({ providerID:"test", modelID:state.model }) },
+      model: { current: () => state.model && ({ providerID:"test", modelID:state.model, variant:"max" }),
+        variant: { list: () => ["low","max"] } },
       dialog: { prompt: async ({value}) => { state.drafts.push(value); return state.text } },
     },
-    theme:{},
+    theme:{text:{}},
     data: { session: { status: () => "idle", get: () => ({projectID:state.projectID}), message:{list:()=>state.messages} } },
     client: {
       session: {
@@ -42,14 +47,14 @@ function setup() {
         prompt: async args => { prompts.push(args); return {id:"msg"} },
       },
       skill:{list:async()=>({data:[]})},
-      experimental: { generate:{ text: () => state.generate() }, session: { wait: async () => { await state.wait } } },
+      experimental: { generate:{ text: args => { generated.push(args); return state.generate() } }, session: { wait: async () => { await state.wait } } },
       message: {list: async () => ({data:[{type:"idle",outcome:"succeeded"},
         {type:"assistant",content:[{type:"text",text:"ok"}]}, {id:"msg",type:"user",text:"\n問題：ask"}]})},
     },
   })
   slots.app()
   slots["session.panel"]({name:"show-me",sessionID:"a"})
-  return {state, children, prompts, saved, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
+  return {state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
 }
 
 test("瀏覽不建立、同時送出只建立一次、跨專案分開", async () => {
@@ -110,4 +115,17 @@ test("主對話切換後的延遲回覆只推進原本進度", async () => {
   await first
   assert.equal(saved['["one","a"]'].synced,"a1")
   assert.equal(saved['["one","b"]'].synced,undefined)
+})
+
+test("摘要降低思考強度，追問沿用目前設定；指定摘要模型時改用該模型", async () => {
+  const {ask,refresh,state,children,generated,options} = setup()
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  state.generate = async () => ({text:"bad"})
+  await refresh()
+  assert.deepEqual(generated[0].model,{providerID:"test",id:"first",variant:"low"})
+  await ask()
+  assert.equal(children.side0.model.variant,"max")
+  options.summaryModel = {providerID:"fast",id:"mini"}
+  await refresh()
+  assert.deepEqual(generated[1].model,options.summaryModel)
 })

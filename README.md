@@ -17,7 +17,32 @@ OpenCode sidebar for conversation summaries, visual explanations, and follow-up 
 | `T` | 切換 Nerd Fonts 圖示與純文字 |
 | `F` / `Q` | 切換全螢幕、關閉面板 |
 
-Smart 在面板開啟時觀察主對話，略過重複回合及單純致謝。更新會使用當前模型，可能產生額外費用。`show-me` Skill 可用時會提供圖解指引；未安裝時使用內建文字說明。摘要和追問可能把最近 16,000 字元的可見對話及上一份摘要送給模型。長對話可能遺漏較早內容。常見金鑰會遮蔽，仍請避免在敏感對話使用。
+Smart 在面板開啟時觀察主對話，略過重複回合及單純致謝。更新預設使用當前模型，並在模型支援時把思考強度（variant）降為 `low` 以縮短等待，可能產生額外費用；追問沿用當前模型與思考強度。`show-me` Skill 可用時會提供圖解指引；未安裝時照常產生圖解，並在圖解下方提示。摘要和追問可能把最近 16,000 字元的可見對話及上一份摘要送給模型。長對話可能遺漏較早內容。常見金鑰會遮蔽，仍請避免在敏感對話使用。
+
+圖解以 Mermaid（用文字描述圖表的語法）產生，用 OpenCode 內建的渲染器畫成方框圖。窄面板會自動改成直式排版；圖太寬時按 `F` 全螢幕，或用滑鼠左右拖曳。語法有誤時顯示 Mermaid 原始碼，按 `R` 可重新生成。
+
+### 指定摘要模型
+
+想用較快的模型整理摘要時，在 `cli.json` 改用物件寫法並設定 `summaryModel`。對話內容會送往指定的供應商：
+
+```json
+{
+  "package": "file:///C:/tools/opencode-show-me",
+  "options": {
+    "summaryModel": { "providerID": "供應商", "id": "模型", "variant": "low" }
+  }
+}
+```
+
+更新外掛的程式檔後，請關閉並重新開啟 OpenCode。執行中的 TUI 可能沿用舊的 `summary.ts`，`/reload` 不一定會載入新版。
+
+## 圖解渲染器
+
+`vendor/merman.js` 是 OpenCode v2.6.6 `packages/merman` 的打包檔，授權見 `vendor/merman.LICENSE`。該套件沒有發布到 npm，外掛 API 也沒有提供取用方式，因此隨外掛附上。更新時：
+
+1. 取得對應版本的 OpenCode 原始碼，把 `packages/merman/src` 複製到空資料夾，安裝 `entities`、`string-width`、`@opentui/core`（版本依 OpenCode 的設定）。
+2. 新增 `entry.ts`，匯出 `./src/markdown.js` 的 `createMermaidMarkdownRenderer` 與 `./src/palette.js` 的 `resolveOpenCodeDiagramPalette`。
+3. 執行 `bun build entry.ts --target=node --format=esm --minify --external @opentui/core --outfile merman.js`，保留檔案開頭的來源註記並更新版本。
 
 ## 開發驗證
 

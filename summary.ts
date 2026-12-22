@@ -16,9 +16,26 @@ export function parseSummary(raw: string) {
     if (!text) throw Error(name)
     return text
   }
-  return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual: field("visual") }
+  // 模型有時會自己加上 ```mermaid 圍欄，先拿掉，顯示時再統一加。
+  const visual = field("visual").replace(/^```\w*\s*|\s*```$/g, "").trim()
+  if (!visual) throw Error("visual")
+  return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual }
+}
+
+// 舊版快取的圖解是純文字；只有 Mermaid（用文字描述圖表的語法）才交給圖表渲染器。
+export function isDiagram(visual: string) {
+  return /^(flowchart|graph|sequenceDiagram|stateDiagram(-v2)?|timeline|gantt|gitGraph)\b/.test(visual)
+}
+
+type Model = { id: string; providerID: string; variant?: string }
+
+// 摘要用外掛設定指定的模型；沒指定就用目前模型，並把思考強度降到 low，避免整理時想太久。
+export function summaryModel(current: () => Model, variants: readonly string[], configured?: Model): Model {
+  if (configured) return configured
+  const model = current()
+  return variants.includes("low") ? { ...model, variant: "low" } : model
 }
 
 export function visualHint(skill?: { content: string }) {
-  return skill ? "參考 show-me 的呈現原則，僅使用純文字：" + clean(skill.content.slice(0, 3000)) : "缺少 show-me Skill"
+  return skill ? "參考 show-me 的呈現原則，但 visual 仍須是 Mermaid：" + clean(skill.content.slice(0, 3000)) : "缺少 show-me Skill"
 }
