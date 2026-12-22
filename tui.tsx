@@ -143,22 +143,22 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
       if (!view?.tab) return s.visual
       return `目標\n${s.goal}\n\n決策\n${s.decisions}\n\n本輪變化\n${s.delta}`
     }
-    const createStyle = () => SyntaxStyle.fromStyles({
-      default: { fg: ctx.theme.text.base }, "markup.heading": { fg: ctx.theme.text.base, bold: true },
-    }, ctx.renderer.nativeScene)
-    // 換主題時另建一份樣式；舊的可能還在畫面上使用，留到卸載時一起釋放。
-    const styles = [createStyle()]
-    let styleColor = String(ctx.theme.text.base)
+    // 每種文字顏色一份樣式，換主題時切換；舊的可能還在畫面上使用，留到卸載時一起釋放。
+    const styles = new Map<string, SyntaxStyle>()
+    function styleFor(fg: typeof ctx.theme.text.base) {
+      const color = String(fg)
+      const style = styles.get(color) ?? SyntaxStyle.fromStyles({
+        default: { fg }, "markup.heading": { fg, bold: true },
+      }, ctx.renderer.nativeScene)
+      styles.set(color, style)
+      return style
+    }
     // 與主對話相同的圖表渲染器；語法有誤時會直接顯示 Mermaid 原始碼。
     // 這是一般函式而不是元件：在這裡讀取的主題顏色一變，整張圖就會重畫。
     function drawDiagram(source: string) {
       const fg = ctx.theme.text.base
       const colors = resolveOpenCodeDiagramPalette(ctx.theme, ctx.themeMode)
-      if (styleColor !== String(fg)) {
-        styles.push(createStyle())
-        styleColor = String(fg)
-      }
-      return <markdown width="100%" syntaxStyle={styles.at(-1)!} fg={fg} content={source}
+      return <markdown width="100%" syntaxStyle={styleFor(fg)} fg={fg} content={source}
         renderBlock={createMermaidMarkdownRenderer(ctx.renderer, { colors })}/>
     }
     function Body(props: { id: string; close(): void; expand(): void }) {
@@ -251,7 +251,10 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
     return () => {
       for (const job of jobs.values()) job.abort()
       // 畫面還在用樣式時不能釋放；最多等 1 秒就讓卸載繼續，樣式留到閒置後再釋放。
-      const released = ctx.renderer.idle().catch(() => {}).then(() => styles.forEach(style => style.destroy())).catch(() => {})
+      const released = ctx.renderer.idle().catch(() => {}).then(() => {
+        // 逐份釋放，其中一份失敗時其他份仍會釋放。
+        for (const style of styles.values()) try { style.destroy() } catch {}
+      })
       let timer: ReturnType<typeof setTimeout>
       const timeout = new Promise<void>(resolve => { timer = setTimeout(resolve, 1000) })
       return Promise.race([released, timeout]).finally(() => clearTimeout(timer))

@@ -39,10 +39,10 @@ export function visualMarkdown(visual: string) {
 
 type Model = { id: string; providerID: string; variant?: string }
 
-// 設定可能填錯（少欄位或寫成文字），格式正確才採用，否則摘要會一直失敗。
+// 設定可能填錯（少欄位、留空或寫成文字），格式正確才採用，否則摘要會一直失敗。
 function isModel(value: any): value is Model {
-  return !!value && typeof value.providerID === "string" && !!value.providerID && typeof value.id === "string" && !!value.id
-    && (value.variant === undefined || typeof value.variant === "string")
+  const filled = (text: unknown) => typeof text === "string" && !!text.trim()
+  return filled(value?.providerID) && filled(value?.id) && (value.variant === undefined || filled(value.variant))
 }
 
 // 摘要用外掛設定指定的模型；沒指定或填錯就用目前模型，並降低思考強度，避免整理時想太久；沒有 low 就選更輕的。

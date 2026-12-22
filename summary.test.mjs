@@ -67,7 +67,8 @@ test("沒有更輕的強度可選時保留目前的思考強度", () => {
 test("指定的摘要模型填錯時改用目前模型", () => {
   const pick = configured => summaryModel(() => ({ id: "m", providerID: "p", variant: "high" }), ["low"], configured)
   const fallback = { id: "m", providerID: "p", variant: "low" }
-  for (const bad of ["fast", null, {}, { providerID: "x" }, { providerID: "x", modelID: "y" }, { providerID: "", id: "y" }, { providerID: "x", id: "y", variant: 1 }])
+  for (const bad of ["fast", null, {}, { providerID: "x" }, { providerID: "x", modelID: "y" }, { providerID: "", id: "y" }, { providerID: " ", id: "y" }, { providerID: "x", id: " " },
+    { providerID: "x", id: "y", variant: 1 }, { providerID: "x", id: "y", variant: "" }])
     assert.deepEqual(pick(bad), fallback)
   assert.deepEqual(pick({ providerID: "x", id: "y" }), { providerID: "x", id: "y" })
 })

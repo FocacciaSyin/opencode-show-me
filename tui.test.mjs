@@ -179,7 +179,7 @@ test("缺少 show-me Skill 時只在圖解頁提示", () => {
 })
 
 test("切換主題後圖解改用新顏色，卸載時釋放所有樣式", async () => {
-  const {saved,elements,theme,cleanup,idle,lifecycle} = setup()
+  const {saved,elements,theme,cleanup,idle,lifecycle,state} = setup()
   saved['["one","a"]'] = {summary:{goal:"A",decisions:"B",delta:"C",visual:"flowchart LR\n  A --> B",source:"a1",time:0,skill:true}}
   const style = () => elements().find(e => e.type === "markdown").props.syntaxStyle
   const before = style()
@@ -187,13 +187,28 @@ test("切換主題後圖解改用新顏色，卸載時釋放所有樣式", async
   assert.equal(style(), before)
   theme.text.base = "red"
   assert.equal(style().styles.default.fg, "red")
+  // 切回用過的顏色時沿用原本那份，反覆切換才不會越積越多。
+  theme.text.base = undefined
+  assert.equal(style(), before)
+  // 舊樣式可能還在畫面上，卸載前不能釋放。
+  assert.deepEqual(lifecycle, [])
+  // 其中一份釋放失敗時，其他份仍要釋放。
+  state.destroyError = true
   idle.resolve()
   await cleanup()
   assert.deepEqual(lifecycle, ["destroy","destroy"])
 })
 
+// 樣式在畫圖時才建立，先畫出一張圖再測卸載。
+function setupDrawn() {
+  const result = setup()
+  result.saved['["one","a"]'] = {summary:{goal:"A",decisions:"B",delta:"C",visual:"flowchart LR\n  A --> B",source:"a1",time:0,skill:true}}
+  result.elements()
+  return result
+}
+
 test("外掛卸載時等畫面閒置後才釋放樣式", async () => {
-  const {cleanup,idle,lifecycle} = setup()
+  const {cleanup,idle,lifecycle} = setupDrawn()
   const done = cleanup()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(lifecycle, [])
@@ -203,7 +218,7 @@ test("外掛卸載時等畫面閒置後才釋放樣式", async () => {
 })
 
 test("等待畫面閒置失敗時仍釋放樣式", async () => {
-  const {cleanup,idle,lifecycle} = setup()
+  const {cleanup,idle,lifecycle} = setupDrawn()
   const done = cleanup()
   idle.reject(Error("idle"))
   await done
@@ -212,7 +227,7 @@ test("等待畫面閒置失敗時仍釋放樣式", async () => {
 
 test("畫面一直不閒置時卸載不會卡住，閒置後才釋放樣式", async t => {
   t.mock.timers.enable({apis: ["setTimeout"]})
-  const {cleanup,idle,lifecycle} = setup()
+  const {cleanup,idle,lifecycle} = setupDrawn()
   const done = cleanup()
   t.mock.timers.tick(1000)
   await done
@@ -223,7 +238,7 @@ test("畫面一直不閒置時卸載不會卡住，閒置後才釋放樣式", as
 })
 
 test("釋放樣式出錯時不影響外掛卸載", async () => {
-  const {cleanup,idle,lifecycle,state} = setup()
+  const {cleanup,idle,lifecycle,state} = setupDrawn()
   state.destroyError = true
   idle.resolve()
   await cleanup()
