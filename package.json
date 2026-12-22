@@ -1,0 +1,19 @@
+{
+  "name": "opencode-show-me",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test summary.test.mjs tui.test.mjs",
+    "check": "tsc --noEmit --strict --skipLibCheck --module nodenext --jsx preserve --jsxImportSource @opentui/solid --allowImportingTsExtensions tui.tsx"
+  },
+  "exports": {
+    "./tui": "./tui.tsx"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.6",
+    "@opentui/core": "^0.9.18",
+    "@opentui/solid": "^0.9.18",
+    "solid-js": "^1.9.17",
+    "typescript": "5.9.3"
+  }
+}

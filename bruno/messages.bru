@@ -1,0 +1,23 @@
+meta {
+  name: 追問結果及工具隔離
+  type: http
+  seq: 9
+}
+get {
+  url: http://127.0.0.1:43189/api/session/{{side}}/message?order=desc&limit=30
+  body: none
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+tests {
+  test("200 / succeeded / SIDE_OK", () => {
+    expect(res.getStatus()).to.equal(200);
+    const messages = res.getBody().data;
+    expect(messages.find(m => m.type === "idle").outcome).to.equal("succeeded");
+    expect(messages.find(m => m.type === "assistant").content.some(c => c.text === "SIDE_OK")).to.equal(true);
+    expect(messages.filter(m => m.type === "user").length).to.equal(1);
+  });
+}

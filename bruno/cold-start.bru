@@ -1,0 +1,23 @@
+meta {
+  name: 初次模型查詢
+  type: http
+  seq: 9
+}
+post {
+  url: http://127.0.0.1:43189/api/experimental/generate/text
+  body: json
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+body:json {
+  {"model":{"providerID":"demo","id":"demo"},"prompt":"first test"}
+}
+tests {
+  test("200 or ModelNotFoundError", () => {
+    if (res.getStatus() === 404) expect(res.getBody()._tag).to.equal("ModelNotFoundError");
+    else expect(res.getStatus()).to.equal(200);
+  });
+}

@@ -1,0 +1,23 @@
+meta {
+  name: 追問
+  type: http
+  seq: 7
+}
+post {
+  url: http://127.0.0.1:43189/api/session/{{side}}/prompt
+  body: json
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+body:json {
+  {"text":"side test"}
+}
+tests {
+  test("200 / inbox", () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().data.sessionID).to.equal(bru.getVar("side"));
+  });
+}

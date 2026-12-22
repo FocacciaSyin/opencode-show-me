@@ -1,0 +1,20 @@
+meta {
+  name: 對話識別
+  type: http
+  seq: 2
+}
+get {
+  url: http://127.0.0.1:43189/api/session/{{side}}
+  body: none
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+tests {
+  test("200 / same session", () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().data.id).to.equal(bru.getVar("side"));
+  });
+}

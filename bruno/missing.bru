@@ -1,0 +1,17 @@
+meta {
+  name: 不存在的對話
+  type: http
+  seq: 3
+}
+get {
+  url: http://127.0.0.1:43189/api/session/ses_00000000000000000000000000
+  body: none
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+tests {
+  test("404", () => expect(res.getStatus()).to.equal(404));
+}

@@ -1,0 +1,26 @@
+meta {
+  name: generate
+  type: http
+  seq: 10
+}
+post {
+  url: http://127.0.0.1:43189/api/experimental/generate/text
+  body: json
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+body:json {
+  {"model":{"providerID":"demo","id":"demo"},"prompt":"summary test"}
+}
+script:pre-request {
+  await new Promise(resolve => setTimeout(resolve,1200));
+}
+tests {
+  test("200 / summary", () => {
+    expect(res.getStatus()).to.equal(200);
+    expect(res.getBody().data.text).to.equal("SIDE_OK");
+  });
+}

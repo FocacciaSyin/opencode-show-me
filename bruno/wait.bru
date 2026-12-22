@@ -1,0 +1,17 @@
+meta {
+  name: 等待完成
+  type: http
+  seq: 8
+}
+post {
+  url: http://127.0.0.1:43189/api/experimental/session/{{side}}/wait
+  body: none
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+tests {
+  test("204 / idle", () => expect(res.getStatus()).to.equal(204));
+}

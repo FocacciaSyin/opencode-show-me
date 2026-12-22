@@ -1,0 +1,20 @@
+meta {
+  name: 跟隨模型
+  type: http
+  seq: 5
+}
+post {
+  url: http://127.0.0.1:43189/api/session/{{side}}/model
+  body: json
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+body:json {
+  {"model":{"providerID":"demo","id":"demo"}}
+}
+tests {
+  test("204 / switch", () => expect(res.getStatus()).to.equal(204));
+}

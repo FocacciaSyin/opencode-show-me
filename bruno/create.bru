@@ -1,0 +1,26 @@
+meta {
+  name: 建立唯讀測試對話
+  type: http
+  seq: 1
+}
+post {
+  url: http://127.0.0.1:43189/api/session
+  body: json
+  auth: basic
+}
+auth:basic {
+  username: opencode
+  password: {{process.env.OPENCODE_PASSWORD}}
+}
+body:json {
+  {"title":"Show Me test","permissions":[{"action":"*","resource":"*","effect":"deny"}]}
+}
+tests {
+  test("200 / deny", () => {
+    expect(res.getStatus()).to.equal(200);
+    const session = res.getBody().data;
+    expect(session.id).to.match(/^ses_/);
+    expect(session.permissions).to.deep.equal([{action:"*",resource:"*",effect:"deny"}]);
+    bru.setVar("side",session.id);
+  });
+}
