@@ -9,8 +9,8 @@ type Saved = { summary?: Summary; child?: string; synced?: string }
 type View = { tab?: number; notice?: string; chat?: string; draft?: string; busy?: boolean }
 const name = "show-me"
 const tabs = ["圖解", "摘要", "追問"]
-// 滾輪一格捲 3 行，和 OpenCode 主對話的預設相同；元件本身的預設只有 1 行。
-const wheel = { tick: () => 3, reset() {} }
+// 設定值必須是大於 0 的數字，填錯時用預設值，避免捲不動或往反方向捲。
+const positive = (value: unknown, fallback: number) => typeof value === "number" && value > 0 && Number.isFinite(value) ? value : fallback
 
 export default Plugin.define({
   id: "opencode-show-me",
@@ -20,6 +20,8 @@ export default Plugin.define({
     const jobs = new Map<string, AbortController>()
     const session = ctx.data.session
     const panel = ctx.ui.panel
+    // 滾輪一格預設捲 3 行，和 OpenCode 主對話相同；元件本身的預設只有 1 行。
+    const wheel = { tick: () => positive(ctx.options.wheelLines, 3), reset() {} }
     function chatHistory(messages: Awaited<ReturnType<typeof ctx.client.message.list>>["data"]) {
       return messages.slice().reverse().flatMap(m => m.type === "user" && m.text.includes("\n問題：")
         ? ["你  " + clean(m.text.split("\n問題：").at(-1)!)]
@@ -159,8 +161,8 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         update(k(), { tab })
         scroll?.scrollTo(0)
       }
-      // 一次只捲半頁，圖才不會被跳過或從中間切斷後接不上。
-      const page = (direction: 1 | -1) => () => { scroll?.scrollBy(direction * Math.max(1, Math.floor(scroll.viewport.height / 2))) }
+      // 預設一次只捲半頁，圖才不會被跳過或從中間切斷後接不上。
+      const page = (direction: 1 | -1) => () => { scroll?.scrollBy(direction * Math.max(1, Math.floor(scroll.viewport.height * positive(ctx.options.pageRatio, 0.5)))) }
       const actions = [
         ...tabs.map((_, i) => () => select(i)),
         () => ask(props.id), () => refresh(props.id, true),

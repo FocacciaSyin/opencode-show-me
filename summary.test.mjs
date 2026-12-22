@@ -48,6 +48,13 @@ test("圖文混排保持原樣，單張圖補上圍欄，舊版純文字不當�
     assert.equal(visualMarkdown(parseSummary(JSON.stringify({ ...summary, visual })).visual), visual)
   assert.equal(visualMarkdown(parseSummary(JSON.stringify({ ...summary, visual: diagram })).visual), diagram)
   assert.equal(visualMarkdown("首頁\n  |\n  v"), undefined)
+  // 模型有時會把整份內容再包一層 markdown 圍欄，要拿掉才畫得出圖。
+  const mixed = `結論\n### 步驟\n說明\n${diagram}`
+  for (const lang of ["markdown", "md"])
+    assert.equal(parseSummary(JSON.stringify({ ...summary, visual: "```" + lang + "\n" + mixed + "\n```" })).visual, mixed)
+  // 開頭的文字區塊自己有結尾，後面才接圖；這不是外層圍欄，不能拿掉。
+  const separate = "```markdown\n範例\n```\n" + diagram
+  assert.equal(parseSummary(JSON.stringify({ ...summary, visual: separate })).visual, separate)
 })
 
 test("沒有更輕的強度可選時保留目前的思考強度", () => {

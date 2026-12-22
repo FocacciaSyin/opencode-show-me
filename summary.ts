@@ -16,9 +16,11 @@ export function parseSummary(raw: string) {
     if (!text) throw Error(name)
     return text
   }
+  // 模型把整份圖文包進 markdown 圍欄時，先拿掉這層；裡面第一個圍欄要有語言名稱，才確定是包在外面的。
   // 整段只有一張圖時拿掉外層圍欄，顯示時再統一加；圖文混排的內容保持原樣。
   // 圖表前的標題區塊（--- 包住）、%%{ }%% 設定（可能跨行）與 %% 註解一併拿掉，開頭才認得出圖表種類。
-  const visual = field("visual").replace(/^```\w*\s*((?:(?!```)[\s\S])*?)\s*```$/, "$1")
+  const visual = field("visual").replace(/^```(?:markdown|md)\s*\n((?:(?!```)[\s\S])*```\w[\s\S]*)\n```$/i, "$1")
+    .replace(/^```\w*\s*((?:(?!```)[\s\S])*?)\s*```$/, "$1")
     .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*(%%\{[\s\S]*?\}%%[ \t]*|%%.*)(\n|$))+/, "").trim()
   if (!visual) throw Error("visual")
   return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual }

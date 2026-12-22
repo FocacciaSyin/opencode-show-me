@@ -10,7 +10,7 @@ function setup() {
   const code = ts.transpileModule(source, { compilerOptions: {
     jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } }).outputText
-  const slots = {}, commands = {}, saved = {}, children = {}, prompts = [], generated = [], options = {}, lifecycle = []
+  const slots = {}, commands = {}, binds = {}, saved = {}, children = {}, prompts = [], generated = [], options = {}, lifecycle = []
   const state = { id: "a", projectID: "one", model: "first", text: "ask", messages: [], drafts: [] }
   const exports = {}
   const modules = {
@@ -31,7 +31,7 @@ function setup() {
   const cleanup = exports.default.setup({
     options,
     renderer,
-    keymap: { layer(fn) { for (const c of fn().commands) commands[c.id] = c.run } },
+    keymap: { layer(fn) { for (const c of fn().commands) { commands[c.id] = c.run; binds[c.id] = c.bind } } },
     storage: { store: () => [saved, fn => fn(saved)] },
     ui: {
       slot: s => { slots[s.append] = s.render },
@@ -64,7 +64,7 @@ function setup() {
   panel()
   // 展開面板上所有元素，方便檢查實際顯示了哪些元件。
   const elements = (nodes, extra) => (nodes ?? panel(extra)).flat(Infinity).flatMap(n => n?.type ? [n, ...elements(n.children)] : [])
-  return {commands, renderer, theme, elements, showVisual:commands["show-me.1"], showSummary:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
+  return {commands, binds, renderer, theme, elements, showVisual:commands["show-me.1"], showSummary:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
 }
 
 test("瀏覽不建立、同時送出只建立一次、跨專案分開", async () => {
@@ -212,7 +212,9 @@ test("底部每個快捷鍵點擊後執行對應動作", () => {
 })
 
 test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端", () => {
-  const {commands,elements} = setup()
+  const {commands,binds,elements} = setup()
+  assert.equal(binds["show-me.page.up"], "pageup,kppageup")
+  assert.equal(binds["show-me.page.down"], "pagedown,kppagedown")
   const moves = []
   const {props} = elements().find(e => e.type === "scrollbox")
   assert.equal(props.scrollAcceleration.tick(), 3)
@@ -223,6 +225,22 @@ test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端",
   commands["show-me.page.up"]()
   commands["show-me.2"]()
   assert.deepEqual(moves, [6, -6, ["top", 0]])
+})
+
+test("捲動幅度可用外掛設定調整，填錯時用預設值", () => {
+  const {commands,elements,options} = setup()
+  const moves = []
+  const {props} = elements().find(e => e.type === "scrollbox")
+  props.ref({viewport: {height: 12}, scrollBy: n => moves.push(n)})
+  Object.assign(options, {wheelLines: 5, pageRatio: 0.25})
+  assert.equal(props.scrollAcceleration.tick(), 5)
+  commands["show-me.page.down"]()
+  for (const bad of [0, -1, "5", null, NaN]) {
+    Object.assign(options, {wheelLines: bad, pageRatio: bad})
+    assert.equal(props.scrollAcceleration.tick(), 3)
+    commands["show-me.page.down"]()
+  }
+  assert.deepEqual(moves, [3, 6, 6, 6, 6, 6])
 })
 
 // OpenCode 只認得 from 後面有空白的匯入；少了空白會載入另一份 OpenTUI，滑鼠停在圖上時滾輪就沒反應。
