@@ -17,9 +17,9 @@ export function parseSummary(raw: string) {
     return text
   }
   // 模型有時會自己加上 ```mermaid 圍欄，先拿掉，顯示時再統一加。
-  // 圖表前的標題區塊（--- 包住）與 %% 註解不影響內容，一併拿掉，開頭才認得出圖表種類。
+  // 圖表前的標題區塊（--- 包住）、%%{ }%% 設定（可能跨行）與 %% 註解一併拿掉，開頭才認得出圖表種類。
   const visual = field("visual").replace(/^```\w*\s*|\s*```$/g, "")
-    .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*%%.*(\n|$))+/, "").trim()
+    .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*(%%\{[\s\S]*?\}%%[ \t]*|%%.*)(\n|$))+/, "").trim()
   if (!visual) throw Error("visual")
   return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual }
 }
@@ -31,13 +31,14 @@ export function isDiagram(visual: string) {
 
 type Model = { id: string; providerID: string; variant?: string }
 
-// 摘要用外掛設定指定的模型；沒指定就用目前模型，並把思考強度降到 low，避免整理時想太久。
+// 摘要用外掛設定指定的模型；沒指定就用目前模型，並降低思考強度，避免整理時想太久；沒有 low 就選更輕的。
 export function summaryModel(current: () => Model, variants: readonly string[], configured?: Model): Model {
   if (configured) return configured
   const model = current()
   // none、minimal 比 low 更輕，已經選了就保留，避免反而變慢。
   if (model.variant === "none" || model.variant === "minimal") return model
-  return variants.includes("low") ? { ...model, variant: "low" } : model
+  const variant = ["low", "minimal", "none"].find(name => variants.includes(name))
+  return variant ? { ...model, variant } : model
 }
 
 export function visualHint(skill?: { content: string }) {

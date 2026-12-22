@@ -32,7 +32,7 @@ test("去掉圖解外層圍欄，並分辨 Mermaid 與舊版純文字圖解", ()
   const summary = { goal: "A", decisions: "B", delta: "C", visual: "```mermaid\nflowchart LR\n  A --> B\n```" }
   assert.equal(parseSummary(JSON.stringify(summary)).visual, "flowchart LR\n  A --> B")
   assert.throws(() => parseSummary(JSON.stringify({ ...summary, visual: "```mermaid\n```" })))
-  for (const prefix of ["%% 說明\n", "%%{init: {}}%%\n%% 說明\n", "---\ntitle: 標題\n---\n", "---\ntitle: 標題\n---\n%% 說明\n"])
+  for (const prefix of ["%% 說明\n", "%%{init: {}}%%\n%% 說明\n", "%% 說明\n%%{init: {\n  \"theme\": \"base\"\n}}%%\n", "---\ntitle: 標題\n---\n", "---\ntitle: 標題\n---\n%% 說明\n"])
     assert.equal(parseSummary(JSON.stringify({ ...summary, visual: prefix + "flowchart LR\n  A --> B" })).visual, "flowchart LR\n  A --> B")
   assert.equal(isDiagram("Flowchart LR\n  A --> B"), true)
   assert.equal(isDiagram("flowchart LR\n  A --> B"), true)
@@ -44,6 +44,12 @@ test("去掉圖解外層圍欄，並分辨 Mermaid 與舊版純文字圖解", ()
 test("沒有 low 可選時保留目前的思考強度", () => {
   const model = { id: "m", providerID: "p", variant: "high" }
   assert.deepEqual(summaryModel(() => model, ["high"]), model)
+})
+
+test("沒有 low 時改用更輕的強度", () => {
+  const pick = variants => summaryModel(() => ({ id: "m", providerID: "p", variant: "high" }), variants).variant
+  assert.equal(pick(["none", "high"]), "none")
+  assert.equal(pick(["none", "minimal", "high"]), "minimal")
 })
 
 test("目前強度比 low 更輕時不調高，未指定或較強時降為 low", () => {

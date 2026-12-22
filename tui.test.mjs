@@ -16,7 +16,10 @@ function setup() {
   const modules = {
     "@opencode/plugin/tui": { Plugin: { define: x => x } },
     "./summary.ts": summary,
-    "./vendor/merman.js": { createMermaidMarkdownRenderer: () => "merman", resolveOpenCodeDiagramPalette() {} },
+    "./vendor/merman.js": {
+      createMermaidMarkdownRenderer: (renderer,options) => ({renderer,...options}),
+      resolveOpenCodeDiagramPalette: (theme,mode) => ({theme,mode}),
+    },
     "@opentui/core": { SyntaxStyle: { fromStyles: () => ({ destroy: () => { lifecycle.push("destroy") } }) } },
     "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect() {},
       Show: ({when,fallback,children}) => when ? children : fallback },
@@ -24,9 +27,10 @@ function setup() {
   const React = {createElement: (type,props,...children) => typeof type === "function" ? type({...props,children}) : {type,props,children}}
   Function("require","exports","React",code)(id => modules[id],exports,React)
   const idle = Promise.withResolvers()
+  const renderer = { idle: () => idle.promise }, theme = {text:{}}
   const cleanup = exports.default.setup({
     options,
-    renderer: { idle: () => idle.promise },
+    renderer,
     keymap: { layer(fn) { for (const c of fn().commands) commands[c.id] = c.run } },
     storage: { store: () => [saved, fn => fn(saved)] },
     ui: {
@@ -36,7 +40,8 @@ function setup() {
         variant: { list: () => ["low","max"] } },
       dialog: { prompt: async ({value}) => { state.drafts.push(value); return state.text } },
     },
-    theme:{text:{}},
+    theme,
+    themeMode: "light",
     data: { session: { status: () => "idle", get: () => ({projectID:state.projectID}), message:{list:()=>state.messages} } },
     client: {
       session: {
@@ -59,7 +64,7 @@ function setup() {
   panel()
   // 展開面板上所有元素，方便檢查實際顯示了哪些元件。
   const elements = (nodes = panel()) => nodes.flat(Infinity).flatMap(n => n?.type ? [n, ...elements(n.children)] : [])
-  return {elements, showVisual:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
+  return {renderer, theme, elements, showVisual:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
 }
 
 test("瀏覽不建立、同時送出只建立一次、跨專案分開", async () => {
@@ -136,7 +141,7 @@ test("摘要降低思考強度，追問沿用目前設定；指定摘要模型�
 })
 
 test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原文顯示", () => {
-  const {saved,elements,showVisual} = setup()
+  const {saved,elements,showVisual,renderer,theme} = setup()
   const show = visual => {
     saved['["one","a"]'] = {summary:{goal:"目標",decisions:"B",delta:"C",visual,source:"a1",time:0,skill:true}}
     return elements()
@@ -147,7 +152,8 @@ test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原�
   const markdown = show(mermaid).filter(e => e.type === "markdown")
   assert.equal(markdown.length, 1)
   assert.equal(markdown[0].props.content, "```mermaid\n" + mermaid + "\n```")
-  assert.equal(markdown[0].props.renderBlock, "merman")
+  // 配色取自目前主題，圖表才會和主對話一致。
+  assert.deepEqual(markdown[0].props.renderBlock, {renderer,colors:{theme,mode:"light"}})
   const old = show("首頁\n  |\n  v")
   assert.equal(old.some(e => e.type === "markdown"), false)
   assert.equal(old.some(e => e.type === "text" && e.children.includes("首頁\n  |\n  v")), true)
