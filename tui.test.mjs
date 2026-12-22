@@ -21,7 +21,7 @@ function setup() {
       resolveOpenCodeDiagramPalette: (theme,mode) => ({theme,mode}),
     },
     "@opentui/core": { SyntaxStyle: { fromStyles: styles => ({ styles, destroy: () => { lifecycle.push("destroy"); if (state.destroyError) throw Error("destroy") } }) } },
-    "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect: fn => { effects.push(fn) }, onCleanup() {}, untrack: fn => fn(),
+    "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect: fn => { effects.push(fn) }, createMemo: fn => fn, onCleanup() {}, untrack: fn => fn(),
       For: ({each,children}) => each.map(children[0]),
       Show: ({when,fallback,children}) => when ? children : fallback },
   }
@@ -56,7 +56,8 @@ function setup() {
       },
       skill:{list:async()=>({data:[]})},
       experimental: { generate:{ text: args => { generated.push(args); return state.generate() } }, session: { wait: async () => { await state.wait } } },
-      message: {list: async () => state.listError ? Promise.reject(Error("list")) : ({data:[{type:"idle",outcome:"succeeded"},
+      // 只認得追問對話；誤用主對話的識別碼時會失敗。
+      message: {list: async ({sessionID}) => state.listError || !children[sessionID] ? Promise.reject(Error("list")) : ({data:[...(state.unfinished ?? []),{type:"idle",outcome:"succeeded"},
         {type:"assistant",content:[{type:"text",text:"ok"}]}, {id:"msg",type:"user",text:"\n問題：ask"}]})},
     },
   })
@@ -162,8 +163,6 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   assert.equal(saved[k].summary.discussion, "採用甲案")
   showSummary()
   assert.equal(shown("討論結論\n採用甲案"), true)
-  // 再按 R 時要沿用上次結論，追問很長、舊內容已讀不到時才不會弄丟。
-  assert.match(generated[1].prompt, /previous\.discussion 是上次收進的結論/)
   // 主對話完成新的一輪而自動更新：不送追問內容，也不改變上次的結論。
   state.messages.push({type:"assistant",id:"a2",time:{completed:2},content:[]})
   state.generate = reply("自動更新多寫的結論")
@@ -176,10 +175,19 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   assert.doesNotMatch(generated[2].prompt, /"talk"/)
   assert.equal(saved[k].summary.source, "a2")
   assert.equal(saved[k].summary.discussion, "採用甲案")
+  // 再按一次 R，模型漏寫結論時仍保留上次的；還沒答完的追問不送出。
+  state.generate = reply("")
+  state.unfinished = [{type:"assistant",content:[{type:"text",text:"答到一半"}]}, {type:"user",text:"\n問題：還沒答完"}]
+  await refresh()
+  assert.equal(generated.length, 4)
+  assert.match(generated[3].prompt, /"discussion":"採用甲案"/)
+  assert.match(generated[3].prompt, /"talk":"你  ask\\n\\nok"/)
+  assert.equal(saved[k].summary.discussion, "採用甲案")
+  assert.equal(shown("追問沒有新重點，保留上次結論"), true)
   // 讀不到追問紀錄時保留上次摘要，不會默默丟掉結論。
   state.listError = true
   await refresh()
-  assert.equal(generated.length, 3)
+  assert.equal(generated.length, 4)
   assert.equal(saved[k].summary.discussion, "採用甲案")
 })
 
@@ -273,6 +281,19 @@ test("重新開啟後第一次追問，等待時仍看得到先前的對話", as
   assert.deepEqual(next.elements().filter(e => e.type === "markdown").map(e => e.props.content), ["ok"])
   wait.resolve()
   await pending
+})
+
+test("重新開啟後追問失敗，仍看得到先前的對話", async () => {
+  const {ask,saved,children} = setup()
+  await ask()
+  const next = setup()
+  Object.assign(next.saved, saved)
+  Object.assign(next.children, children)
+  next.state.model = undefined
+  await next.ask()
+  assert.equal(next.prompts.length, 0)
+  assert.deepEqual(next.elements().filter(e => e.type === "markdown").map(e => e.props.content), ["ok"])
+  assert.equal(next.elements().some(e => e.type === "text" && e.children.includes("追問未完成。按 A 檢查草稿後重試。")), true)
 })
 
 test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原文顯示", () => {
