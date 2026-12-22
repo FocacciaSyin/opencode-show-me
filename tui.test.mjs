@@ -10,21 +10,23 @@ function setup() {
   const code = ts.transpileModule(source, { compilerOptions: {
     jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } }).outputText
-  const slots = {}, commands = {}, saved = {}, children = {}, prompts = [], generated = [], options = {}
+  const slots = {}, commands = {}, saved = {}, children = {}, prompts = [], generated = [], options = {}, lifecycle = []
   const state = { id: "a", projectID: "one", model: "first", text: "ask", messages: [], drafts: [] }
   const exports = {}
   const modules = {
     "@opencode/plugin/tui": { Plugin: { define: x => x } },
     "./summary.ts": summary,
-    "./vendor/merman.js": { createMermaidMarkdownRenderer() {}, resolveOpenCodeDiagramPalette() {} },
-    "@opentui/core": { SyntaxStyle: { fromStyles: () => ({}) } },
-    "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect() {} },
+    "./vendor/merman.js": { createMermaidMarkdownRenderer: () => "merman", resolveOpenCodeDiagramPalette() {} },
+    "@opentui/core": { SyntaxStyle: { fromStyles: () => ({ destroy: () => { lifecycle.push("destroy") } }) } },
+    "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect() {},
+      Show: ({when,fallback,children}) => when ? children : fallback },
   }
-  const React = {createElement: (type,props) => typeof type === "function" ? type(props) : null}
+  const React = {createElement: (type,props,...children) => typeof type === "function" ? type({...props,children}) : {type,props,children}}
   Function("require","exports","React",code)(id => modules[id],exports,React)
-  exports.default.setup({
+  const idle = Promise.withResolvers()
+  const cleanup = exports.default.setup({
     options,
-    renderer: {},
+    renderer: { idle: () => idle.promise },
     keymap: { layer(fn) { for (const c of fn().commands) commands[c.id] = c.run } },
     storage: { store: () => [saved, fn => fn(saved)] },
     ui: {
@@ -53,8 +55,11 @@ function setup() {
     },
   })
   slots.app()
-  slots["session.panel"]({name:"show-me",sessionID:"a"})
-  return {state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
+  const panel = () => [slots["session.panel"]({name:"show-me",sessionID:"a"})].flat(Infinity)
+  panel()
+  // 展開面板上所有元素，方便檢查實際顯示了哪些元件。
+  const elements = (nodes = panel()) => nodes.flat(Infinity).flatMap(n => n?.type ? [n, ...elements(n.children)] : [])
+  return {elements, showVisual:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
 }
 
 test("瀏覽不建立、同時送出只建立一次、跨專案分開", async () => {
@@ -128,4 +133,32 @@ test("摘要降低思考強度，追問沿用目前設定；指定摘要模型�
   options.summaryModel = {providerID:"fast",id:"mini"}
   await refresh()
   assert.deepEqual(generated[1].model,options.summaryModel)
+})
+
+test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原文顯示", () => {
+  const {saved,elements,showVisual} = setup()
+  const show = visual => {
+    saved['["one","a"]'] = {summary:{goal:"目標",decisions:"B",delta:"C",visual,source:"a1",time:0,skill:true}}
+    return elements()
+  }
+  const mermaid = "flowchart LR\n  A --> B"
+  assert.equal(show(mermaid).some(e => e.type === "markdown"), false)
+  showVisual()
+  const markdown = show(mermaid).filter(e => e.type === "markdown")
+  assert.equal(markdown.length, 1)
+  assert.equal(markdown[0].props.content, "```mermaid\n" + mermaid + "\n```")
+  assert.equal(markdown[0].props.renderBlock, "merman")
+  const old = show("首頁\n  |\n  v")
+  assert.equal(old.some(e => e.type === "markdown"), false)
+  assert.equal(old.some(e => e.type === "text" && e.children.includes("首頁\n  |\n  v")), true)
+})
+
+test("外掛卸載時等畫面閒置後才釋放樣式", async () => {
+  const {cleanup,idle,lifecycle} = setup()
+  const done = cleanup()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(lifecycle, [])
+  idle.resolve()
+  await done
+  assert.deepEqual(lifecycle, ["destroy"])
 })

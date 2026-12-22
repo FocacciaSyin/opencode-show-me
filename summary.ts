@@ -17,14 +17,16 @@ export function parseSummary(raw: string) {
     return text
   }
   // 模型有時會自己加上 ```mermaid 圍欄，先拿掉，顯示時再統一加。
-  const visual = field("visual").replace(/^```\w*\s*|\s*```$/g, "").trim()
+  // 圖表前的標題區塊（--- 包住）與 %% 註解不影響內容，一併拿掉，開頭才認得出圖表種類。
+  const visual = field("visual").replace(/^```\w*\s*|\s*```$/g, "")
+    .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*%%.*(\n|$))+/, "").trim()
   if (!visual) throw Error("visual")
   return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual }
 }
 
 // 舊版快取的圖解是純文字；只有 Mermaid（用文字描述圖表的語法）才交給圖表渲染器。
 export function isDiagram(visual: string) {
-  return /^(flowchart|graph|sequenceDiagram|stateDiagram(-v2)?|timeline|gantt|gitGraph)\b/.test(visual)
+  return /^(flowchart|graph|sequenceDiagram|stateDiagram(-v2)?|timeline|gantt|gitGraph)\b/i.test(visual)
 }
 
 type Model = { id: string; providerID: string; variant?: string }
