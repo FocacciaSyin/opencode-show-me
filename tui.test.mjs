@@ -28,7 +28,7 @@ function setup() {
   const React = {createElement: (type,props,...children) => typeof type === "function" ? type({...props,children}) : {type,props,children}}
   Function("require","exports","React",code)(id => modules[id],exports,React)
   const idle = Promise.withResolvers()
-  const renderer = { idle: () => idle.promise }, theme = {text:{feedback:{info:{}}}}
+  const renderer = { idle: () => idle.promise }, theme = {text:{feedback:{info:{},success:{base:"green"}}}}
   const cleanup = exports.default.setup({
     options,
     renderer,
@@ -162,7 +162,7 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   assert.match(generated[1].prompt, /"talk":"你  ask\\n\\nok"/)
   assert.equal(saved[k].summary.discussion, "採用甲案")
   showSummary()
-  assert.equal(shown("討論結論\n採用甲案"), true)
+  assert.equal(shown("收進）\n採用甲案"), true)
   // 主對話完成新的一輪而自動更新：不送追問內容，也不改變上次的結論。
   state.messages.push({type:"assistant",id:"a2",time:{completed:2},content:[]})
   state.generate = reply("自動更新多寫的結論")
@@ -201,6 +201,83 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   await refresh()
   assert.equal(generated.length, 6)
   assert.equal(saved[k].summary.discussion, "採用甲案")
+  // 失敗後不記住這次要求：之後的自動更新不能自己把追問收進去。
+  state.listError = false
+  state.outcome = "succeeded"
+  state.generate = reply("不該出現的結論")
+  state.messages.push({type:"assistant",id:"a3",time:{completed:3},content:[]})
+  t.mock.timers.enable({apis: ["setTimeout"]})
+  effects[0]()
+  t.mock.timers.tick(350)
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.reset()
+  assert.equal(generated.length, 7)
+  assert.doesNotMatch(generated[6].prompt, /"talk"/)
+  assert.equal(saved[k].summary.discussion, "採用甲案")
+})
+
+test("追問頁說明最新的追問是否已收進摘要，重新開啟後仍看得到", async () => {
+  const {commands,ask,refresh,state,saved,children,elements} = setup()
+  const line = panel => panel.elements().filter(e => e.type === "text").findLast(e => /收進摘要/.test(e.children.join("")))
+  const page = {elements}
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  await ask()
+  assert.deepEqual(line(page).children, ["這段追問還沒收進摘要，談完按 R"])
+  // 整理期間在追問頁也看得到進度。
+  const wait = Promise.withResolvers()
+  state.generate = () => wait.promise
+  const pending = refresh()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(line(page).children, ["正在把追問收進摘要…"])
+  wait.resolve({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案"})})
+  await pending
+  assert.match(line(page).children[0], /^已在 .+ 收進摘要，按 2 查看$/)
+  assert.equal(line(page).props.fg, "green")
+  // 又問了新的問題，就不能再說已收進，標題列也不留舊的成功訊息。
+  state.unfinished = [{type:"idle",outcome:"succeeded"},{type:"assistant",content:[{type:"text",text:"第二答"}]},{type:"user",id:"msg2",text:"\n問題：第二問"}]
+  await ask()
+  assert.deepEqual(line(page).children, ["這段追問還沒收進摘要，談完按 R"])
+  assert.equal(elements().some(e => e.type === "text" && e.children.includes("結論已收進摘要")), false)
+  // 模型沒有寫出結論時，不能標成已收進。
+  state.generate = async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V"})})
+  await refresh()
+  assert.equal(saved['["one","a"]'].collected.id, "msg")
+  state.generate = async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用乙案"})})
+  await refresh()
+  assert.equal(saved['["one","a"]'].collected.id, "msg2")
+  // 重開後直接切到追問頁：載入先前的對話，並顯示同樣的狀態。
+  const next = setup()
+  Object.assign(next.saved, saved)
+  Object.assign(next.children, children)
+  next.state.unfinished = state.unfinished
+  next.commands["show-me.3"]()
+  next.elements()
+  next.effects.at(-2)()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(next.elements().filter(e => e.type === "markdown").map(e => e.props.content), ["ok","第二答"])
+  assert.match(line(next).children[0], /^已在 .+ 收進摘要，按 2 查看$/)
+})
+
+test("重開後載入追問紀錄失敗時顯示提示", async () => {
+  const {ask,saved,children} = setup()
+  await ask()
+  const next = setup()
+  Object.assign(next.saved, saved)
+  Object.assign(next.children, children)
+  next.state.listError = true
+  next.commands["show-me.3"]()
+  next.elements()
+  next.effects.at(-2)()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(next.elements().some(e => e.type === "text" && e.children.includes("無法載入追問紀錄")), true)
+  assert.equal(next.elements().some(e => e.type === "markdown"), false)
+})
+
+test("主對話還沒有任何回答時按 R，不會說成正在回答", async () => {
+  const {refresh,generated,elements} = setup()
+  await refresh()
+  assert.equal(generated.length, 0)
+  assert.equal(elements().some(e => e.type === "text" && e.children.includes("主對話有回答後會自動整理")), true)
 })
 
 test("主對話還在回答時按 R，答完後自動收進追問", async t => {
@@ -256,7 +333,7 @@ test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不�
   await ask()
   assert.deepEqual(questions(), ["ask"])
   assert.deepEqual(answers(), ["ok"])
-  assert.equal(texts().includes("談完按 R，把結論收進摘要"), true)
+  assert.equal(texts().includes("這段追問還沒收進摘要，談完按 R"), true)
   // 第二次追問還在等回答時，先前的對話仍在，新問題也已顯示。
   const wait = Promise.withResolvers()
   state.wait = wait.promise

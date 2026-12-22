@@ -24,7 +24,7 @@ export function parseSummary(raw: string) {
     .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*(%%\{[\s\S]*?\}%%[ \t]*|%%.*)(\n|$))+/, "").trim()
   if (!visual) throw Error("visual")
   // 討論結論可有可無：沒有追問或還沒談出結果時就不留這一欄。
-  const discussion = typeof value.discussion === "string" ? clean(value.discussion).trim() : ""
+  const discussion = typeof value?.discussion === "string" ? clean(value.discussion).trim() : ""
   return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual, ...(discussion ? { discussion } : {}) }
 }
 
