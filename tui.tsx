@@ -8,12 +8,11 @@ type Summary = ReturnType<typeof parseSummary> & { source: string; time: number;
 // collected 記下最後一次成功收進摘要的是哪個問題、什麼時候收的，重開後仍能說明有沒有收過。
 type Saved = { summary?: Summary; child?: string; synced?: string; collected?: { id: string; time: number } }
 type Turn = { mine: boolean; text: string; id?: string }
-// pending 是已送出、還沒答完的問題；chatNotice 是追問頁底部的錯誤提示。
-type View = { tab?: number; notice?: string; chat?: Turn[]; pending?: string; chatNotice?: string; draft?: string; busy?: boolean }
+// pending 是已送出、還沒答完的問題；chatNotice 是追問頁底部的錯誤提示；collecting 是按 R 之後的進度或結果，也顯示在底部。
+type View = { tab?: number; notice?: string; collecting?: string; chat?: Turn[]; pending?: string; chatNotice?: string; draft?: string; busy?: boolean }
 const name = "show-me"
 const tabs = ["圖解", "摘要", "追問"]
 const collectedNotice = "結論已收進摘要"
-const updatingNotice = "整理中…"
 const lastAsked = (turns?: Turn[]) => turns?.findLast(turn => turn.mine)?.id
 const clock = (time: number) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 // 設定值必須是大於 0 的數字，填錯時用預設值，避免捲不動或往反方向捲。
@@ -40,6 +39,12 @@ export default Plugin.define({
     function update(k: string, patch: View) {
       setViews(old => ({ ...old, [k]: { ...old[k], ...patch } }))
     }
+    // 標題列顯示所有整理進度；追問頁底部只顯示按 R 的，自動更新不收追問，不該蓋掉收錄狀態。
+    function report(k: string, manual: boolean, notice: string) {
+      if (manual) update(k, { notice, collecting: notice })
+      // 自動更新途中按過 R 時，保留「稍後會整理」的提示。
+      else if (!waiting.has(k)) update(k, { notice })
+    }
     function model() {
       const m = ctx.ui.model.current()
       if (!m) throw Error("model")
@@ -61,13 +66,14 @@ export default Plugin.define({
       const k = key(id)
       if (force) waiting.add(k)
       const manual = waiting.has(k)
+      if (force) update(k, { chatNotice: "" })
       const messages = session.message.list(id)
       const last = messages.findLast(m => m.type === "assistant" && !!m.time.completed)
       if (last?.type !== "assistant" || session.status(id) !== "idle") {
-        if (manual) update(k, { notice: session.status(id) === "idle" ? "主對話有回答後會自動整理" : "主對話答完後會自動整理" })
+        if (manual) report(k, manual, session.status(id) === "idle" ? "主對話有回答後會自動整理" : "主對話答完後會自動整理")
         return
       }
-      if (manual && views()[k]?.busy) return update(k, { notice: "追問答完後會自動整理" })
+      if (manual && views()[k]?.busy) return report(k, manual, "追問答完後會自動整理")
       const old = saved[k]?.summary
       const question = messages.findLast(m => m.type === "user")
       if (!force && jobs.has(k)) return
@@ -76,7 +82,7 @@ export default Plugin.define({
       jobs.get(k)?.abort()
       const job = new AbortController()
       jobs.set(k, job)
-      update(k, { notice: manual && saved[k]?.child ? "正在把追問收進摘要…" : updatingNotice })
+      report(k, manual, manual && saved[k]?.child ? "正在把追問收進摘要…" : "整理中…")
       try {
         const selected = summaryModel(model, ctx.ui.model.variant.list(), ctx.options.summaryModel)
         const skills = await ctx.client.skill.list({ location: main.location }).catch(() => null)
@@ -102,9 +108,9 @@ goal、decisions、delta 給忘了進度的人快速回想，像同事口頭交�
 - goal：在做什麼、想達到什麼，一句就好。
 - decisions：仍有效的重要決定，previous 裡還有效的要沿用；這一輪改變的決定要說原本是什麼、現在改成什麼。有事等使用者決定時，最後一句以「等你決定：」開頭，只寫最重要的一件，還在幾個方案間選擇時把方案並列；沒有就不寫。完全沒有決定時寫「目前沒有」。
 - delta：剛才這一輪有什麼進展，並說清楚是只有討論、已經改了，還是改完也驗證過。
-${talk ? `- discussion：資料中的 talk 是使用者另外追問的討論，用同樣的寫法寫出談出的結論，以及使用者問懂的重點（例如「某功能其實是怎麼運作」），不寫過程，也不寫沒有確認的推測。previous.discussion 是上次收進的結論，talk 沒有推翻的要沿用並合併；只有新舊都沒有任何重點時才填空字串。visual 要把 talk 中問過、又和本輪有關的地方講清楚。
+${talk ? `- discussion：資料中的 talk 是使用者另外追問的討論，寫出談出的結論，以及使用者問懂的重點（例如「某功能其實是怎麼運作」），不寫過程，也不寫沒有確認的推測。每個結論一行白話短句，這一欄不限三句。previous.discussion 是上次收進的結論：先逐行保留，不可為了精簡而省略，只有被 talk 推翻的改成新結論、意思重複的併成一行；再把新結論接在後面。只有新舊都沒有任何重點時才填空字串。visual 要把 talk 中問過、又和本輪有關的地方講清楚。
 ` : ""}visual 是一份 Markdown 圖文說明。
-visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話講結論，接著 1 到 3 段，每段依序是「### 小標題」、一到兩句白話說明、一張 \`\`\`mermaid 圍欄包住的圖。簡單的主題一段就好；多一張圖能從不同角度幫助理解時才加，例如先畫整體步驟，再畫修改前後。各段不重複同樣內容。文字用白話，不放檔名、函式名或 API 路徑，圖中不用 style 或 classDef。每張圖依內容選一種，都不明顯時用流程圖：
+visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話講結論，接著 1 到 3 段，每段依序是「### 小標題」、一到兩句白話說明、一張 \`\`\`mermaid 圍欄包住的圖。簡單的主題一段就好；多一張圖能從不同角度幫助理解時才加，例如先畫整體步驟，再畫修改前後。各段不重複同樣內容。文字用白話，不放檔名、函式名或 API 路徑，圖中不用 style 或 classDef。每張圖依內容選一種，都不明顯時用流程圖。有兩張以上時，每張換一個角度，優先用不同種類，例如先用流程圖講整體步驟，再用循序圖講誰和誰溝通；其他種類都不適合時才重複同一種，不要為了不同而硬套：
 - 做事步驟、判斷或修改前後：flowchart TD，由上到下一條主線，節點 3 到 6 個，最多一個判斷、兩條分支；節點文字用雙引號包住、最多 12 字，資料庫或索引用 [("名稱")]，連線文字最多 4 字，前後差異用「原：」「新：」標示，不用 subgraph。
 - 兩三個角色來回溝通：sequenceDiagram，用 participant A as 名稱 宣告最多 3 個角色，名稱最多 3 字，訊息最多 6 則、每則含標點最多 6 字。
 - 同一個東西的狀態變化：stateDiagram-v2，用 state "名稱" as s1 宣告 3 到 5 個狀態，名稱最多 8 字，轉換文字最多 6 字；同一狀態有多個去向時，這些連線都不寫文字，把原因寫進目的狀態的名稱，例如「逾時取消」；不畫結束點。
@@ -131,17 +137,19 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         const collected = asked ? { id: asked, time: Date.now() } : saved[k]?.collected
         await save(d => { if (!job.signal.aborted) d[k] = { ...d[k], summary, collected } })
         if (!job.signal.aborted) {
-          waiting.delete(k)
+          // 自動更新途中才按的 R 還沒處理，要留到下次。
+          if (manual) waiting.delete(k)
           // 收錄途中又有新追問時，這次的結果不能代表最新追問，所以不顯示。
-          update(k, { notice: !child || lastAsked(views()[k]?.chat) !== lastAsked(history) ? ""
+          report(k, manual, !child || lastAsked(views()[k]?.chat) !== lastAsked(history) ? ""
             : talk && parsed.discussion ? (asked === lastAsked(history) ? collectedNotice : "已收進答完的追問，最後一題沒答完")
-            : old?.discussion ? "追問沒有新重點，保留上次結論" : "追問沒有可收的重點" })
+            : old?.discussion ? "追問沒有新重點，保留上次結論" : "追問沒有可收的重點")
+          if (asked) update(k, { chatNotice: "" })
         }
       } catch {
         // 失敗後由使用者決定何時重按，避免下一次追問談到一半就被收進去。
         if (!job.signal.aborted) {
-          waiting.delete(k)
-          update(k, { notice: "尚未更新，按 R 重試" })
+          if (manual) waiting.delete(k)
+          report(k, manual, "尚未更新，按 R 重試")
         }
       } finally {
         if (jobs.get(k) === job) jobs.delete(k)
@@ -181,7 +189,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         const chat = chatHistory(data)
         await save(d => { d[k].synced = snapshot })
         // 有了新問答，前一題留下的提示就不適用了；還在整理或等著整理時才留著。
-        update(k, { chat, draft: "", pending: "", ...(jobs.has(k) || waiting.has(k) ? {} : { notice: "" }) })
+        update(k, { chat, draft: "", pending: "", ...(waiting.has(k) ? {} : { collecting: "" }), ...(jobs.has(k) || waiting.has(k) ? {} : { notice: "" }) })
       } catch {
         update(k, { chatNotice: "追問未完成。按 A 檢查草稿後重試。" })
       } finally {
@@ -286,9 +294,12 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         if (view?.chatNotice) return view.chatNotice
         if (saved[k()]?.child && !view?.chat) return "載入追問紀錄…"
         if (!view?.chat?.length) return "按 A 開始追問"
-        // 按 R 之後的進度與失敗原因也顯示在這裡，不必另外看標題列；自動更新不收追問，只留在標題列。
-        if (view.notice && view.notice !== collectedNotice && view.notice !== updatingNotice) return view.notice
-        return collected() ? `已在 ${clock(collected()!.time)} 收進摘要，按 2 查看` : "這段追問還沒收進摘要，談完按 R"
+        // 按 R 之後的進度與失敗原因也顯示在這裡，不必另外看標題列。
+        if (view.collecting && view.collecting !== collectedNotice) return view.collecting
+        if (collected()) return `已在 ${clock(collected()!.time)} 收進摘要，按 2 查看`
+        // 舊版收過的結論沒有記下時間與問題，無法判斷之後有沒有新追問，所以不說成還沒收。
+        if (!saved[k()]?.collected && summary()?.discussion) return "已有討論結論；有新內容要收時按 R"
+        return "這段追問還沒收進摘要，談完按 R"
       }
       const status = () => views()[k()]?.notice || (summary() ? `來源 ${new Date(summary()!.time).toLocaleTimeString()}` : "尚無摘要")
       // 底部留 1 列，快捷鍵才會和主輸入框下方的狀態列切齊（與 openspec-board 的看板相同）。

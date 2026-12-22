@@ -289,6 +289,46 @@ test("主對話自動更新時，追問頁仍顯示已收進", async t => {
   assert.equal(bottom({elements}).props.fg, "green")
   wait.reject(Error("stop"))
   await new Promise(resolve => setImmediate(resolve))
+  // 自動更新失敗只在標題列說明，不影響已收進的狀態。
+  assert.equal(elements().some(e => e.type === "text" && e.children.includes("尚未更新，按 R 重試")), true)
+  assert.equal(bottom({elements}).props.fg, "green")
+})
+
+test("自動更新途中主對話又開始回答，這時按 R 不會被忘記", async t => {
+  const {ask,refresh,state,saved,generated,elements,effects} = setup()
+  const auto = async () => {
+    t.mock.timers.enable({apis: ["setTimeout"]})
+    effects[0]()
+    t.mock.timers.tick(350)
+    t.mock.timers.reset()
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  }
+  const reply = {text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案"})}
+  for (const finish of [wait => wait.resolve(reply), wait => wait.reject(Error("stop"))]) {
+    state.messages.push({type:"assistant",id:"a" + generated.length,time:{completed:1},content:[]})
+    await ask()
+    const wait = Promise.withResolvers()
+    state.generate = () => wait.promise
+    await auto()
+    assert.doesNotMatch(generated.at(-1).prompt, /"talk"/)
+    state.status = "running"
+    await refresh()
+    finish(wait)
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(bottom({elements}).children, ["主對話答完後會自動整理"])
+    state.status = "idle"
+    state.generate = async () => reply
+    await auto()
+    assert.match(generated.at(-1).prompt, /"talk"/)
+    assert.equal(saved['["one","a"]'].collected.id, "msg")
+  }
+})
+
+test("舊版收過的結論沒有時間紀錄，不會說成還沒收", async () => {
+  const {ask,saved,elements} = setup()
+  await ask()
+  saved['["one","a"]'].summary = {goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案",source:"a1",time:0,skill:true}
+  assert.deepEqual(bottom({elements}).children, ["已有討論結論；有新內容要收時按 R"])
 })
 
 test("追問頁說明最新的追問是否已收進摘要，重新開啟後仍看得到", async () => {
@@ -433,6 +473,8 @@ test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不�
   assert.match(generated[0].prompt, /"talk"/)
   assert.equal(saved['["one","a"]'].summary.discussion, "採用甲案")
   assert.equal(texts().includes("結論已收進摘要"), true)
+  // 收錄成功後，底部不再停在追問失敗的提示。
+  assert.equal(bottom({elements}).props.fg, "green")
 })
 
 test("重新開啟後第一次追問，等待時仍看得到先前的對話", async () => {
