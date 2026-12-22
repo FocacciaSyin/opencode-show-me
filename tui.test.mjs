@@ -183,13 +183,48 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   assert.equal(saved[k].summary.discussion, "採用甲案")
 })
 
-test("主對話還在回答時按 R 會提示稍後再按", async () => {
-  const {refresh,state,generated,elements} = setup()
+test("主對話還在回答時按 R，答完後自動收進追問", async t => {
+  const {ask,refresh,state,saved,generated,elements,effects} = setup()
   state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  const shown = text => elements().some(e => e.type === "text" && e.children.includes(text))
+  const auto = async () => {
+    t.mock.timers.enable({apis: ["setTimeout"]})
+    effects[0]()
+    t.mock.timers.tick(350)
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.reset()
+  }
+  await ask()
   state.status = "running"
   await refresh()
   assert.equal(generated.length, 0)
-  assert.equal(elements().some(e => e.type === "text" && e.children.includes("主對話答完後再按 R")), true)
+  assert.equal(shown("主對話答完後會自動整理"), true)
+  state.status = "idle"
+  state.generate = async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"弄懂了"})})
+  await auto()
+  assert.match(generated[0].prompt, /"talk"/)
+  assert.equal(saved['["one","a"]'].summary.discussion, "弄懂了")
+  // 收過一次就結束，之後的自動更新不再帶追問。
+  state.messages.push({type:"assistant",id:"a2",time:{completed:2},content:[]})
+  await auto()
+  assert.equal(generated.length, 2)
+  assert.doesNotMatch(generated[1].prompt, /"talk"/)
+})
+
+test("整理到一半主對話又有新回答時，重做仍會收進追問；沒有重點時說明", async () => {
+  const {ask,refresh,state,saved,generated,elements} = setup()
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  await ask()
+  const reply = {text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:""})}
+  state.generate = async () => {
+    if (generated.length === 1) state.messages.push({type:"assistant",id:"a2",time:{completed:2},content:[]})
+    return reply
+  }
+  await refresh()
+  assert.equal(generated.length, 2)
+  assert.match(generated[1].prompt, /"talk"/)
+  assert.equal(saved['["one","a"]'].summary.source, "a2")
+  assert.equal(elements().some(e => e.type === "text" && e.children.includes("追問沒有可收的重點")), true)
 })
 
 test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不會重新產生", async () => {
@@ -213,12 +248,16 @@ test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不�
   assert.equal(texts().includes("回答中…"), true)
   await refresh()
   assert.equal(generated.length, 0)
-  assert.equal(texts().includes("追問答完後再按 R"), true)
+  assert.equal(texts().includes("追問答完後會自動整理"), true)
   // 失敗時保留對話並提示重試。
   wait.reject(Error("wait"))
   await pending
   assert.deepEqual(questions(), ["ask"])
   assert.equal(texts().includes("追問未完成。按 A 檢查草稿後重試。"), true)
+  // 等待期間按過 R，追問結束後就接著整理。
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.equal(generated.length, 1)
+  assert.match(generated[0].prompt, /"talk"/)
 })
 
 test("重新開啟後第一次追問，等待時仍看得到先前的對話", async () => {
