@@ -20,7 +20,7 @@ function setup() {
       createMermaidMarkdownRenderer: (renderer,options) => ({renderer,...options}),
       resolveOpenCodeDiagramPalette: (theme,mode) => ({theme,mode}),
     },
-    "@opentui/core": { SyntaxStyle: { fromStyles: () => ({ destroy: () => { lifecycle.push("destroy"); if (state.destroyError) throw Error("destroy") } }) } },
+    "@opentui/core": { SyntaxStyle: { fromStyles: styles => ({ styles, destroy: () => { lifecycle.push("destroy"); if (state.destroyError) throw Error("destroy") } }) } },
     "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect() {},
       Show: ({when,fallback,children}) => when ? children : fallback },
   }
@@ -164,6 +164,34 @@ test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原�
   assert.equal(old.some(e => e.type === "text" && e.children.includes("首頁\n  |\n  v")), true)
 })
 
+test("缺少 show-me Skill 時只在圖解頁提示", () => {
+  const {saved,elements,showSummary,showVisual} = setup()
+  const hint = skill => {
+    saved['["one","a"]'] = {summary:{goal:"A",decisions:"B",delta:"C",visual:"flowchart LR\n  A --> B",source:"a1",time:0,skill}}
+    return elements().some(e => e.type === "text" && e.children.includes("缺少 show-me Skill"))
+  }
+  assert.equal(hint(false), true)
+  assert.equal(hint(true), false)
+  showSummary()
+  assert.equal(hint(false), false)
+  showVisual()
+  assert.equal(hint(false), true)
+})
+
+test("切換主題後圖解改用新顏色，卸載時釋放所有樣式", async () => {
+  const {saved,elements,theme,cleanup,idle,lifecycle} = setup()
+  saved['["one","a"]'] = {summary:{goal:"A",decisions:"B",delta:"C",visual:"flowchart LR\n  A --> B",source:"a1",time:0,skill:true}}
+  const style = () => elements().find(e => e.type === "markdown").props.syntaxStyle
+  const before = style()
+  // 主題沒變時沿用同一份樣式，不重複建立。
+  assert.equal(style(), before)
+  theme.text.base = "red"
+  assert.equal(style().styles.default.fg, "red")
+  idle.resolve()
+  await cleanup()
+  assert.deepEqual(lifecycle, ["destroy","destroy"])
+})
+
 test("外掛卸載時等畫面閒置後才釋放樣式", async () => {
   const {cleanup,idle,lifecycle} = setup()
   const done = cleanup()
@@ -182,9 +210,12 @@ test("等待畫面閒置失敗時仍釋放樣式", async () => {
   assert.deepEqual(lifecycle, ["destroy"])
 })
 
-test("畫面一直不閒置時卸載不會卡住，閒置後才釋放樣式", async () => {
+test("畫面一直不閒置時卸載不會卡住，閒置後才釋放樣式", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]})
   const {cleanup,idle,lifecycle} = setup()
-  await cleanup()
+  const done = cleanup()
+  t.mock.timers.tick(1000)
+  await done
   assert.deepEqual(lifecycle, [])
   idle.resolve()
   await new Promise(resolve => setImmediate(resolve))

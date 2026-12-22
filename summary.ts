@@ -16,10 +16,10 @@ export function parseSummary(raw: string) {
     if (!text) throw Error(name)
     return text
   }
-  // 模型把整份圖文包進 markdown 圍欄時，先拿掉這層；裡面第一個圍欄要有語言名稱，才確定是包在外面的。
+  // 模型把整份圖文再包一層圍欄時（語言可能不寫），先拿掉這層；裡面第一個圍欄要有語言名稱，才確定是包在外面的。
   // 整段只有一張圖時拿掉外層圍欄，顯示時再統一加；圖文混排的內容保持原樣。
   // 圖表前的標題區塊（--- 包住）、%%{ }%% 設定（可能跨行）與 %% 註解一併拿掉，開頭才認得出圖表種類。
-  const visual = field("visual").replace(/^```(?:markdown|md)\s*\n((?:(?!```)[\s\S])*```\w[\s\S]*)\n```$/i, "$1")
+  const visual = field("visual").replace(/^```\w*\s*\n((?:(?!```)[\s\S])*```\w[\s\S]*)\n```$/, "$1")
     .replace(/^```\w*\s*((?:(?!```)[\s\S])*?)\s*```$/, "$1")
     .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*(%%\{[\s\S]*?\}%%[ \t]*|%%.*)(\n|$))+/, "").trim()
   if (!visual) throw Error("visual")
@@ -39,9 +39,15 @@ export function visualMarkdown(visual: string) {
 
 type Model = { id: string; providerID: string; variant?: string }
 
-// 摘要用外掛設定指定的模型；沒指定就用目前模型，並降低思考強度，避免整理時想太久；沒有 low 就選更輕的。
-export function summaryModel(current: () => Model, variants: readonly string[], configured?: Model): Model {
-  if (configured) return configured
+// 設定可能填錯（少欄位或寫成文字），格式正確才採用，否則摘要會一直失敗。
+function isModel(value: any): value is Model {
+  return !!value && typeof value.providerID === "string" && !!value.providerID && typeof value.id === "string" && !!value.id
+    && (value.variant === undefined || typeof value.variant === "string")
+}
+
+// 摘要用外掛設定指定的模型；沒指定或填錯就用目前模型，並降低思考強度，避免整理時想太久；沒有 low 就選更輕的。
+export function summaryModel(current: () => Model, variants: readonly string[], configured?: unknown): Model {
+  if (isModel(configured)) return configured
   const model = current()
   // none、minimal 比 low 更輕，已經選了就保留，避免反而變慢。
   if (model.variant === "none" || model.variant === "minimal") return model
