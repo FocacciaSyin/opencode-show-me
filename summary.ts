@@ -23,7 +23,9 @@ export function parseSummary(raw: string) {
     .replace(/^```\w*\s*((?:(?!```)[\s\S])*?)\s*```$/, "$1")
     .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*(%%\{[\s\S]*?\}%%[ \t]*|%%.*)(\n|$))+/, "").trim()
   if (!visual) throw Error("visual")
-  return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual }
+  // 討論結論可有可無：沒有追問或還沒談出結果時就不留這一欄。
+  const discussion = typeof value.discussion === "string" ? clean(value.discussion).trim() : ""
+  return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual, ...(discussion ? { discussion } : {}) }
 }
 
 // 舊版快取的圖解是純文字；只有 Mermaid（用文字描述圖表的語法）才交給圖表渲染器。

@@ -42,7 +42,7 @@ function setup() {
     },
     theme,
     themeMode: "light",
-    data: { session: { status: () => "idle", get: () => ({projectID:state.projectID}), message:{list:()=>state.messages} } },
+    data: { session: { status: () => state.status ?? "idle", get: () => ({projectID:state.projectID}), message:{list:()=>state.messages} } },
     client: {
       session: {
         create: async args => {
@@ -55,7 +55,7 @@ function setup() {
       },
       skill:{list:async()=>({data:[]})},
       experimental: { generate:{ text: args => { generated.push(args); return state.generate() } }, session: { wait: async () => { await state.wait } } },
-      message: {list: async () => ({data:[{type:"idle",outcome:"succeeded"},
+      message: {list: async () => state.listError ? Promise.reject(Error("list")) : ({data:[{type:"idle",outcome:"succeeded"},
         {type:"assistant",content:[{type:"text",text:"ok"}]}, {id:"msg",type:"user",text:"\n問題：ask"}]})},
     },
   })
@@ -140,6 +140,43 @@ test("摘要降低思考強度，追問沿用目前設定；指定摘要模型�
   assert.deepEqual(generated[1].model,options.summaryModel)
 })
 
+test("追問談完按 R 才把結論收進摘要；自動更新保留上次結論", async () => {
+  const {ask,refresh,state,saved,generated,elements,showSummary} = setup()
+  const k = '["one","a"]'
+  const reply = discussion => async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion})})
+  const shown = text => elements().some(e => e.type === "text" && e.children.some(c => String(c).includes(text)))
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  // 沒追問過時不送討論，也不顯示討論結論。
+  state.generate = reply("多寫的結論")
+  await refresh()
+  assert.doesNotMatch(generated[0].prompt, /"talk"/)
+  assert.equal(saved[k].summary.discussion, undefined)
+  showSummary()
+  assert.equal(shown("討論結論"), false)
+  await ask()
+  assert.equal(saved[k].summary.discussion, undefined)
+  state.generate = reply("採用甲案")
+  await refresh()
+  assert.match(generated[1].prompt, /"talk":"你  ask\\n\\nok"/)
+  assert.equal(saved[k].summary.discussion, "採用甲案")
+  showSummary()
+  assert.equal(shown("討論結論\n採用甲案"), true)
+  // 讀不到追問紀錄時保留上次摘要，不會默默丟掉結論。
+  state.listError = true
+  await refresh()
+  assert.equal(generated.length, 2)
+  assert.equal(saved[k].summary.discussion, "採用甲案")
+})
+
+test("主對話還在回答時按 R 會提示稍後再按", async () => {
+  const {refresh,state,generated,elements} = setup()
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  state.status = "running"
+  await refresh()
+  assert.equal(generated.length, 0)
+  assert.equal(elements().some(e => e.type === "text" && e.children.includes("主對話答完後再按 R")), true)
+})
+
 test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原文顯示", () => {
   const {saved,elements,showSummary,showVisual,renderer,theme} = setup()
   const show = visual => {
@@ -152,7 +189,7 @@ test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原�
   showSummary()
   const summaryPage = show(mermaid)
   assert.equal(summaryPage.some(e => e.type === "markdown"), false)
-  assert.equal(summaryPage.some(e => e.type === "text" && e.children.some(c => String(c).startsWith("目標\n目標"))), true)
+  assert.equal(summaryPage.some(e => e.type === "text" && e.children.some(c => String(c).startsWith("在做什麼\n目標"))), true)
   showVisual()
   const markdown = show(mermaid).filter(e => e.type === "markdown")
   assert.equal(markdown.length, 1)

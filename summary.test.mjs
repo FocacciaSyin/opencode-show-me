@@ -23,6 +23,13 @@ test("圖解、決策及摘要必須同時有效", () => {
   assert.throws(() => parseSummary(JSON.stringify({ ...summary, visual: "\u{1f600}" })))
 })
 
+test("討論結論可有可無，有內容才保留", () => {
+  const summary = { goal: "A", decisions: "B", delta: "C", visual: "A --> B" }
+  assert.equal(parseSummary(JSON.stringify({ ...summary, discussion: " token=abc 結論 " })).discussion, "[已遮蔽] 結論")
+  for (const discussion of ["", " ", null, ["x"]])
+    assert.deepEqual(parseSummary(JSON.stringify({ ...summary, discussion })), summary)
+})
+
 test("過濾常見金鑰、控制字元與表情符號", () => {
   assert.equal(clean("token=abc \u0007\u{1f600}"), "[已遮蔽] ")
   assert.equal(clean("Bearer abc"), "[已遮蔽]")
