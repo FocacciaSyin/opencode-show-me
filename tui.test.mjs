@@ -162,3 +162,20 @@ test("外掛卸載時等畫面閒置後才釋放樣式", async () => {
   await done
   assert.deepEqual(lifecycle, ["destroy"])
 })
+
+test("等待畫面閒置失敗時仍釋放樣式", async () => {
+  const {cleanup,idle,lifecycle} = setup()
+  const done = cleanup()
+  idle.reject(Error("idle"))
+  await done
+  assert.deepEqual(lifecycle, ["destroy"])
+})
+
+test("畫面一直不閒置時卸載不會卡住，閒置後才釋放樣式", async () => {
+  const {cleanup,idle,lifecycle} = setup()
+  await cleanup()
+  assert.deepEqual(lifecycle, [])
+  idle.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(lifecycle, ["destroy"])
+})

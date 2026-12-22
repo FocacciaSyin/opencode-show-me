@@ -23,14 +23,18 @@ Smart 在面板開啟時觀察主對話，略過重複回合及單純致謝。�
 
 ### 指定摘要模型
 
-想用較快的模型整理摘要時，在 `cli.json` 改用物件寫法並設定 `summaryModel`。對話內容會送往指定的供應商：
+想用較快的模型整理摘要時，把 `cli.json` 的 `plugins` 陣列中，此外掛原本的 URI 字串換成下方物件，並設定 `summaryModel`；陣列內其他外掛保持不變。對話內容會送往指定的供應商：
 
 ```json
 {
-  "package": "file:///C:/tools/opencode-show-me",
-  "options": {
-    "summaryModel": { "providerID": "供應商", "id": "模型", "variant": "low" }
-  }
+  "plugins": [
+    {
+      "package": "file:///C:/tools/opencode-show-me",
+      "options": {
+        "summaryModel": { "providerID": "供應商", "id": "模型", "variant": "low" }
+      }
+    }
+  ]
 }
 ```
 

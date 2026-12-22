@@ -222,7 +222,9 @@ export default Plugin.define({
     } })
     return () => {
       for (const job of jobs.values()) job.abort()
-      return ctx.renderer.idle().then(() => syntaxStyle.destroy())
+      // 畫面還在用樣式時不能釋放；最多等 1 秒就讓卸載繼續，樣式留到閒置後再釋放。
+      const released = ctx.renderer.idle().catch(() => {}).then(() => syntaxStyle.destroy())
+      return Promise.race([released, new Promise<void>(resolve => setTimeout(resolve, 1000))])
     }
   },
 })
