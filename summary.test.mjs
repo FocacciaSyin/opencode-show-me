@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { clean, isDiagram, parseSummary, shouldUpdate, summaryModel, visualHint } from "./summary.ts"
+import { clean, isDiagram, parseSummary, shouldUpdate, summaryModel, visualHint, visualMarkdown } from "./summary.ts"
 
 test("提供圖解指引，缺失時標明技能名稱", () => {
   assert.match(visualHint({ content: "A --> B / C" }), /A --> B \/ C/)
@@ -39,6 +39,15 @@ test("去掉圖解外層圍欄，並分辨 Mermaid 與舊版純文字圖解", ()
   assert.equal(isDiagram("sequenceDiagram\n  A->>B: hi"), true)
   assert.equal(isDiagram("stateDiagram-v2\n  [*] --> A"), true)
   assert.equal(isDiagram("大首頁\n  |\n  v"), false)
+})
+
+test("圖文混排保持原樣，單張圖補上圍欄，舊版純文字不當成圖", () => {
+  const diagram = "```mermaid\nflowchart TD\n  A --> B\n```"
+  const summary = { goal: "A", decisions: "B", delta: "C" }
+  for (const visual of [`結論\n### 步驟\n說明\n${diagram}`, `${diagram}\n### 前後\n${diagram}`])
+    assert.equal(visualMarkdown(parseSummary(JSON.stringify({ ...summary, visual })).visual), visual)
+  assert.equal(visualMarkdown(parseSummary(JSON.stringify({ ...summary, visual: diagram })).visual), diagram)
+  assert.equal(visualMarkdown("首頁\n  |\n  v"), undefined)
 })
 
 test("沒有 low 可選時保留目前的思考強度", () => {

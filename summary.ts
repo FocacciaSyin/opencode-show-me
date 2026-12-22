@@ -16,9 +16,9 @@ export function parseSummary(raw: string) {
     if (!text) throw Error(name)
     return text
   }
-  // 模型有時會自己加上 ```mermaid 圍欄，先拿掉，顯示時再統一加。
+  // 整段只有一張圖時拿掉外層圍欄，顯示時再統一加；圖文混排的內容保持原樣。
   // 圖表前的標題區塊（--- 包住）、%%{ }%% 設定（可能跨行）與 %% 註解一併拿掉，開頭才認得出圖表種類。
-  const visual = field("visual").replace(/^```\w*\s*|\s*```$/g, "")
+  const visual = field("visual").replace(/^```\w*\s*((?:(?!```)[\s\S])*?)\s*```$/, "$1")
     .replace(/^---\n[\s\S]*?\n---(\n|$)/, "").replace(/^(\s*(%%\{[\s\S]*?\}%%[ \t]*|%%.*)(\n|$))+/, "").trim()
   if (!visual) throw Error("visual")
   return { goal: field("goal"), decisions: field("decisions"), delta: field("delta"), visual }
@@ -27,6 +27,12 @@ export function parseSummary(raw: string) {
 // 舊版快取的圖解是純文字；只有 Mermaid（用文字描述圖表的語法）才交給圖表渲染器。
 export function isDiagram(visual: string) {
   return /^(flowchart|graph|sequenceDiagram|stateDiagram(-v2)?|timeline|gantt|gitGraph)\b/i.test(visual)
+}
+
+// 把圖解轉成面板要顯示的 Markdown；舊版純文字圖解回傳 undefined，由面板照原文顯示。
+export function visualMarkdown(visual: string) {
+  if (/^```mermaid\b/m.test(visual)) return visual
+  return isDiagram(visual) ? "```mermaid\n" + visual + "\n```" : undefined
 }
 
 type Model = { id: string; providerID: string; variant?: string }
