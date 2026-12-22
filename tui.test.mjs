@@ -10,7 +10,7 @@ function setup() {
   const code = ts.transpileModule(source, { compilerOptions: {
     jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } }).outputText
-  const slots = {}, commands = {}, binds = {}, saved = {}, children = {}, prompts = [], generated = [], options = {}, lifecycle = []
+  const slots = {}, commands = {}, binds = {}, saved = {}, children = {}, prompts = [], generated = [], options = {}, lifecycle = [], effects = []
   const state = { id: "a", projectID: "one", model: "first", text: "ask", messages: [], drafts: [] }
   const exports = {}
   const modules = {
@@ -21,13 +21,14 @@ function setup() {
       resolveOpenCodeDiagramPalette: (theme,mode) => ({theme,mode}),
     },
     "@opentui/core": { SyntaxStyle: { fromStyles: styles => ({ styles, destroy: () => { lifecycle.push("destroy"); if (state.destroyError) throw Error("destroy") } }) } },
-    "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect() {},
+    "solid-js": { createSignal: v => [() => v, fn => { v = fn(v) }], createEffect: fn => { effects.push(fn) }, onCleanup() {}, untrack: fn => fn(),
+      For: ({each,children}) => each.map(children[0]),
       Show: ({when,fallback,children}) => when ? children : fallback },
   }
   const React = {createElement: (type,props,...children) => typeof type === "function" ? type({...props,children}) : {type,props,children}}
   Function("require","exports","React",code)(id => modules[id],exports,React)
   const idle = Promise.withResolvers()
-  const renderer = { idle: () => idle.promise }, theme = {text:{}}
+  const renderer = { idle: () => idle.promise }, theme = {text:{feedback:{info:{}}}}
   const cleanup = exports.default.setup({
     options,
     renderer,
@@ -64,7 +65,7 @@ function setup() {
   panel()
   // 展開面板上所有元素，方便檢查實際顯示了哪些元件。
   const elements = (nodes, extra) => (nodes ?? panel(extra)).flat(Infinity).flatMap(n => n?.type ? [n, ...elements(n.children)] : [])
-  return {commands, binds, renderer, theme, elements, showVisual:commands["show-me.1"], showSummary:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
+  return {effects, commands, binds, renderer, theme, elements, showVisual:commands["show-me.1"], showSummary:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
 }
 
 test("瀏覽不建立、同時送出只建立一次、跨專案分開", async () => {
@@ -140,8 +141,8 @@ test("摘要降低思考強度，追問沿用目前設定；指定摘要模型�
   assert.deepEqual(generated[1].model,options.summaryModel)
 })
 
-test("追問談完按 R 才把結論收進摘要；自動更新保留上次結論", async () => {
-  const {ask,refresh,state,saved,generated,elements,showSummary} = setup()
+test("追問談完按 R 才把結論收進摘要；自動更新保留上次結論", async t => {
+  const {ask,refresh,state,saved,generated,elements,showSummary,effects} = setup()
   const k = '["one","a"]'
   const reply = discussion => async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion})})
   const shown = text => elements().some(e => e.type === "text" && e.children.some(c => String(c).includes(text)))
@@ -161,10 +162,24 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   assert.equal(saved[k].summary.discussion, "採用甲案")
   showSummary()
   assert.equal(shown("討論結論\n採用甲案"), true)
+  // 再按 R 時要沿用上次結論，追問很長、舊內容已讀不到時才不會弄丟。
+  assert.match(generated[1].prompt, /previous\.discussion 是上次收進的結論/)
+  // 主對話完成新的一輪而自動更新：不送追問內容，也不改變上次的結論。
+  state.messages.push({type:"assistant",id:"a2",time:{completed:2},content:[]})
+  state.generate = reply("自動更新多寫的結論")
+  t.mock.timers.enable({apis: ["setTimeout"]})
+  effects[0]()
+  t.mock.timers.tick(350)
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.reset()
+  assert.equal(generated.length, 3)
+  assert.doesNotMatch(generated[2].prompt, /"talk"/)
+  assert.equal(saved[k].summary.source, "a2")
+  assert.equal(saved[k].summary.discussion, "採用甲案")
   // 讀不到追問紀錄時保留上次摘要，不會默默丟掉結論。
   state.listError = true
   await refresh()
-  assert.equal(generated.length, 2)
+  assert.equal(generated.length, 3)
   assert.equal(saved[k].summary.discussion, "採用甲案")
 })
 
@@ -175,6 +190,50 @@ test("主對話還在回答時按 R 會提示稍後再按", async () => {
   await refresh()
   assert.equal(generated.length, 0)
   assert.equal(elements().some(e => e.type === "text" && e.children.includes("主對話答完後再按 R")), true)
+})
+
+test("追問以對話呈現：送出後立即顯示問題，回答中按 R 不會重新產生", async () => {
+  const {ask,refresh,state,generated,elements} = setup()
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  const texts = () => elements().filter(e => e.type === "text").flatMap(e => e.children)
+  const questions = () => elements().filter(e => e.type === "box" && e.props?.borderStyle).map(e => e.children[0].children[0])
+  const answers = () => elements().filter(e => e.type === "markdown").map(e => e.props.content)
+  await ask()
+  assert.deepEqual(questions(), ["ask"])
+  assert.deepEqual(answers(), ["ok"])
+  assert.equal(texts().includes("談完按 R，把結論收進摘要"), true)
+  // 第二次追問還在等回答時，先前的對話仍在，新問題也已顯示。
+  const wait = Promise.withResolvers()
+  state.wait = wait.promise
+  state.text = "第二問"
+  const pending = ask()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(questions(), ["ask","第二問"])
+  assert.deepEqual(answers(), ["ok"])
+  assert.equal(texts().includes("回答中…"), true)
+  await refresh()
+  assert.equal(generated.length, 0)
+  assert.equal(texts().includes("追問答完後再按 R"), true)
+  // 失敗時保留對話並提示重試。
+  wait.reject(Error("wait"))
+  await pending
+  assert.deepEqual(questions(), ["ask"])
+  assert.equal(texts().includes("追問未完成。按 A 檢查草稿後重試。"), true)
+})
+
+test("重新開啟後第一次追問，等待時仍看得到先前的對話", async () => {
+  const {ask,state,saved,elements,children} = setup()
+  await ask()
+  const next = setup()
+  Object.assign(next.saved, saved)
+  Object.assign(next.children, children)
+  const wait = Promise.withResolvers()
+  next.state.wait = wait.promise
+  const pending = next.ask()
+  for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(next.elements().filter(e => e.type === "markdown").map(e => e.props.content), ["ok"])
+  wait.resolve()
+  await pending
 })
 
 test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原文顯示", () => {
@@ -294,7 +353,7 @@ test("底部每個快捷鍵點擊後執行對應動作", () => {
   assert.deepEqual(calls, ["F","Q"])
 })
 
-test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端", () => {
+test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端，追問頁停在底部", () => {
   const {commands,binds,elements} = setup()
   assert.equal(binds["show-me.page.up"], "pageup,kppageup")
   assert.equal(binds["show-me.page.down"], "pagedown,kppagedown")
@@ -307,7 +366,9 @@ test("滾輪一格三行，PgUp、PgDn 一次半頁，切換頁籤回到頂端",
   commands["show-me.page.down"]()
   commands["show-me.page.up"]()
   commands["show-me.2"]()
-  assert.deepEqual(moves, [6, -6, ["top", 0]])
+  // 追問頁停在最新的回答。
+  commands["show-me.3"]()
+  assert.deepEqual(moves, [6, -6, ["top", 0], ["top", Infinity]])
 })
 
 test("捲動幅度可用外掛設定調整，填錯時用預設值", () => {
