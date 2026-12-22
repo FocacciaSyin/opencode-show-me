@@ -41,3 +41,8 @@ test("沒有 low 可選時保留目前的思考強度", () => {
   const model = { id: "m", providerID: "p", variant: "high" }
   assert.deepEqual(summaryModel(() => model, ["high"]), model)
 })
+
+test("目前強度比 low 更輕時不調高，未指定或較強時降為 low", () => {
+  const pick = variant => summaryModel(() => ({ id: "m", providerID: "p", variant }), ["none", "minimal", "low", "high"]).variant
+  assert.deepEqual(["none", "minimal", "low", "high", undefined].map(pick), ["none", "minimal", "low", "low", "low"])
+})

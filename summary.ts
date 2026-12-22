@@ -33,6 +33,8 @@ type Model = { id: string; providerID: string; variant?: string }
 export function summaryModel(current: () => Model, variants: readonly string[], configured?: Model): Model {
   if (configured) return configured
   const model = current()
+  // none、minimal 比 low 更輕，已經選了就保留，避免反而變慢。
+  if (model.variant === "none" || model.variant === "minimal") return model
   return variants.includes("low") ? { ...model, variant: "low" } : model
 }
 
