@@ -8,7 +8,7 @@ type Summary = ReturnType<typeof parseSummary> & { source: string; time: number;
 type Saved = { summary?: Summary; child?: string; synced?: string }
 type View = { tab?: number; notice?: string; chat?: string; draft?: string; busy?: boolean }
 const name = "show-me"
-const tabs = ["摘要", "圖解", "追問"]
+const tabs = ["圖解", "摘要", "追問"]
 
 export default Plugin.define({
   id: "opencode-show-me",
@@ -130,7 +130,7 @@ export default Plugin.define({
       const s = saved[k]?.summary
       if (view?.tab === 2) return view.busy ? "等待回答…" : view.chat || "按 A 開始追問"
       if (!s) return "等待主對話完成一輪回答。"
-      if (view?.tab === 1) return s.visual
+      if (!view?.tab) return s.visual
       return `目標\n${s.goal}\n\n決策\n${s.decisions}\n\n本輪變化\n${s.delta}`
     }
     const syntaxStyle = SyntaxStyle.fromStyles({ default: { fg: ctx.theme.text.base } }, ctx.renderer.nativeScene)
@@ -162,7 +162,7 @@ export default Plugin.define({
       })
       const summary = () => saved[k()]?.summary
       const diagram = () => {
-        const visual = views()[k()]?.tab === 1 ? summary()?.visual : undefined
+        const visual = views()[k()]?.tab ? undefined : summary()?.visual
         return visual && isDiagram(visual) ? visual : undefined
       }
       createEffect(() => {
@@ -192,7 +192,7 @@ export default Plugin.define({
           <Show when={diagram()} fallback={<text wrapMode="char">{content(props.id)}</text>}>
             <Diagram source={diagram()!}/>
           </Show>
-          <Show when={views()[k()]?.tab === 1 && summary() && !summary()!.skill}>
+          <Show when={!views()[k()]?.tab && summary() && !summary()!.skill}>
             <text fg={ctx.theme.text.muted} marginTop={1}>{visualHint()}</text>
           </Show>
         </scrollbox>

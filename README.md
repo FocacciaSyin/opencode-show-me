@@ -11,7 +11,7 @@ OpenCode sidebar for conversation summaries, visual explanations, and follow-up 
 
 | 按鍵 | 功能 |
 | --- | --- |
-| `1` / `2` / `3` | 摘要、圖解、追問 |
+| `1` / `2` / `3` | 圖解（預設）、摘要、追問 |
 | `A` | 提問；主輸入框也可用 `/sm-ask` |
 | `R` | 重新生成摘要與圖解 |
 | `T` | 切換 Nerd Fonts 圖示與純文字 |

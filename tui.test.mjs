@@ -64,7 +64,7 @@ function setup() {
   panel()
   // 展開面板上所有元素，方便檢查實際顯示了哪些元件。
   const elements = (nodes = panel()) => nodes.flat(Infinity).flatMap(n => n?.type ? [n, ...elements(n.children)] : [])
-  return {renderer, theme, elements, showVisual:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
+  return {renderer, theme, elements, showVisual:commands["show-me.1"], showSummary:commands["show-me.2"], cleanup, idle, lifecycle, state, children, prompts, saved, generated, options, open:commands["show-me.open"], ask:commands["show-me.ask"], refresh:commands["show-me.r"]}
 }
 
 test("瀏覽不建立、同時送出只建立一次、跨專案分開", async () => {
@@ -141,13 +141,18 @@ test("摘要降低思考強度，追問沿用目前設定；指定摘要模型�
 })
 
 test("圖解頁把 Mermaid 交給圖表渲染器，舊版純文字圖解照原文顯示", () => {
-  const {saved,elements,showVisual,renderer,theme} = setup()
+  const {saved,elements,showSummary,showVisual,renderer,theme} = setup()
   const show = visual => {
     saved['["one","a"]'] = {summary:{goal:"目標",decisions:"B",delta:"C",visual,source:"a1",time:0,skill:true}}
     return elements()
   }
   const mermaid = "flowchart LR\n  A --> B"
-  assert.equal(show(mermaid).some(e => e.type === "markdown"), false)
+  // 打開面板預設就是圖解；切到摘要時不畫圖，再切回來仍是圖解。
+  assert.equal(show(mermaid).some(e => e.type === "markdown"), true)
+  showSummary()
+  const summaryPage = show(mermaid)
+  assert.equal(summaryPage.some(e => e.type === "markdown"), false)
+  assert.equal(summaryPage.some(e => e.type === "text" && e.children.some(c => String(c).startsWith("目標\n目標"))), true)
   showVisual()
   const markdown = show(mermaid).filter(e => e.type === "markdown")
   assert.equal(markdown.length, 1)
