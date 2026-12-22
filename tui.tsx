@@ -13,6 +13,8 @@ type View = { tab?: number; notice?: string; chat?: Turn[]; pending?: string; ch
 const name = "show-me"
 const tabs = ["圖解", "摘要", "追問"]
 const collectedNotice = "結論已收進摘要"
+const updatingNotice = "整理中…"
+const lastAsked = (turns?: Turn[]) => turns?.findLast(turn => turn.mine)?.id
 const clock = (time: number) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 // 設定值必須是大於 0 的數字，填錯時用預設值，避免捲不動或往反方向捲。
 const positive = (value: unknown, fallback: number) => typeof value === "number" && value > 0 && Number.isFinite(value) ? value : fallback
@@ -74,7 +76,7 @@ export default Plugin.define({
       jobs.get(k)?.abort()
       const job = new AbortController()
       jobs.set(k, job)
-      update(k, { notice: manual && saved[k]?.child ? "正在把追問收進摘要…" : "整理中…" })
+      update(k, { notice: manual && saved[k]?.child ? "正在把追問收進摘要…" : updatingNotice })
       try {
         const selected = summaryModel(model, ctx.ui.model.variant.list(), ctx.options.summaryModel)
         const skills = await ctx.client.skill.list({ location: main.location }).catch(() => null)
@@ -82,7 +84,11 @@ export default Plugin.define({
         const source = context(id, manual ? undefined : old?.source)
         // 追問談到一半的想法常會改變，所以只有使用者按 R 才收進結論；自動更新沿用上次的結論。
         const child = manual ? saved[k]?.child : undefined
+        const shown = views()[k]?.chat
         const chat = child ? (await ctx.client.message.list({ sessionID: child, order: "desc", limit: 30 })).data : []
+        // 逾時後才答完的追問不在畫面上，趁這次補上；內容相同就不動，避免打斷往上閱讀。
+        const history = chatHistory(chat)
+        if (child && !views()[k]?.busy && views()[k]?.chat === shown && lastAsked(shown) !== lastAsked(history)) update(k, { chat: history })
         // 每輪追問結束都會留下一筆 idle（結束紀錄）並記下結果。訊息由新到舊，所以先看到結果，再決定那一輪要不要收；
         // 還沒答完、中斷或失敗的都不收，避免把半截回答當成結論。
         let answered = false
@@ -121,12 +127,14 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         }
         const parsed = parseSummary(result.text)
         const summary = { ...parsed, discussion: (talk && parsed.discussion) || old?.discussion, source: last.id, time: last.time.created, skill: !!skill }
-        const asked = parsed.discussion && turns.findLast(turn => turn.mine)?.id
+        const asked = parsed.discussion && lastAsked(turns)
         const collected = asked ? { id: asked, time: Date.now() } : saved[k]?.collected
         await save(d => { if (!job.signal.aborted) d[k] = { ...d[k], summary, collected } })
         if (!job.signal.aborted) {
           waiting.delete(k)
-          update(k, { notice: !child ? "" : talk && parsed.discussion ? collectedNotice
+          // 收錄途中又有新追問時，這次的結果不能代表最新追問，所以不顯示。
+          update(k, { notice: !child || lastAsked(views()[k]?.chat) !== lastAsked(history) ? ""
+            : talk && parsed.discussion ? (asked === lastAsked(history) ? collectedNotice : "已收進答完的追問，最後一題沒答完")
             : old?.discussion ? "追問沒有新重點，保留上次結論" : "追問沒有可收的重點" })
         }
       } catch {
@@ -172,8 +180,8 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
           !data.slice(0, sent).some(m => m.type === "assistant" && m.content.some(c => c.type === "text"))) throw Error("reply")
         const chat = chatHistory(data)
         await save(d => { d[k].synced = snapshot })
-        // 有了新問答，先前的成功訊息就不適用了；其他提示可能仍在進行中，要留著。
-        update(k, { chat, draft: "", pending: "", ...(views()[k]?.notice === collectedNotice ? { notice: "" } : {}) })
+        // 有了新問答，前一題留下的提示就不適用了；還在整理或等著整理時才留著。
+        update(k, { chat, draft: "", pending: "", ...(jobs.has(k) || waiting.has(k) ? {} : { notice: "" }) })
       } catch {
         update(k, { chatNotice: "追問未完成。按 A 檢查草稿後重試。" })
       } finally {
@@ -270,7 +278,7 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
       // 最新的問題就是上次收進的那個，才算已收進；之後又追問過就要再按 R。
       const collected = () => {
         const last = saved[k()]?.collected
-        return last && views()[k()]?.chat?.findLast(turn => turn.mine)?.id === last.id ? last : undefined
+        return last && lastAsked(views()[k()]?.chat) === last.id ? last : undefined
       }
       const chatStatus = () => {
         const view = views()[k()]
@@ -278,8 +286,8 @@ visual 給沒看過對話的人快速看懂本輪重點：第一行用一句話�
         if (view?.chatNotice) return view.chatNotice
         if (saved[k()]?.child && !view?.chat) return "載入追問紀錄…"
         if (!view?.chat?.length) return "按 A 開始追問"
-        // 按 R 之後的進度與失敗原因也顯示在這裡，不必另外看標題列。
-        if (view.notice && view.notice !== collectedNotice) return view.notice
+        // 按 R 之後的進度與失敗原因也顯示在這裡，不必另外看標題列；自動更新不收追問，只留在標題列。
+        if (view.notice && view.notice !== collectedNotice && view.notice !== updatingNotice) return view.notice
         return collected() ? `已在 ${clock(collected()!.time)} 收進摘要，按 2 查看` : "這段追問還沒收進摘要，談完按 R"
       }
       const status = () => views()[k()]?.notice || (summary() ? `來源 ${new Date(summary()!.time).toLocaleTimeString()}` : "尚無摘要")

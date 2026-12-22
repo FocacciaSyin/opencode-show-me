@@ -216,9 +216,84 @@ test("追問談完按 R 才把結論收進摘要；自動更新保留上次結�
   assert.equal(saved[k].summary.discussion, "採用甲案")
 })
 
+// 追問頁底部的狀態：捲動區裡最後一段文字，不會和標題列的提示混淆。
+function bottom({elements}) {
+  return elements(elements().find(e => e.type === "scrollbox").children).filter(e => e.type === "text").at(-1)
+}
+
+test("收錄失敗或沒有重點時如實顯示，新追問完成後不留前一題的提示", async () => {
+  const {ask,refresh,state,elements,commands} = setup()
+  const page = {elements}
+  const is = text => { assert.deepEqual(bottom(page).children, [text]); assert.notEqual(bottom(page).props.fg, "green") }
+  const reply = discussion => async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion})})
+  const next = id => { state.unfinished = [{type:"idle",outcome:"succeeded"},{type:"assistant",content:[{type:"text",text:"答"}]},{type:"user",id,text:"\n問題：" + id}] }
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  await ask()
+  state.generate = reply("")
+  await refresh()
+  is("追問沒有可收的重點")
+  next("msg2")
+  await ask()
+  is("這段追問還沒收進摘要，談完按 R")
+  state.generate = async () => { throw Error("generate") }
+  await refresh()
+  is("尚未更新，按 R 重試")
+  next("msg3")
+  await ask()
+  is("這段追問還沒收進摘要，談完按 R")
+  state.generate = reply("採用甲案")
+  await refresh()
+  assert.equal(bottom(page).props.fg, "green")
+  state.generate = reply("")
+  await refresh()
+  is("追問沒有新重點，保留上次結論")
+  // 最後一題中斷時只收了前面答完的，不能說全部都收了。
+  state.unfinished = [{type:"idle",outcome:"interrupted"},{type:"assistant",content:[{type:"text",text:"半截"}]},{type:"user",id:"msg4",text:"\n問題：中斷"}]
+  state.generate = reply("採用乙案")
+  await refresh()
+  is("已收進答完的追問，最後一題沒答完")
+})
+
+test("收錄途中又完成新追問時，標題列不會說已收進", async () => {
+  const {ask,refresh,state,elements} = setup()
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  await ask()
+  const wait = Promise.withResolvers()
+  state.generate = () => wait.promise
+  const pending = refresh()
+  await new Promise(resolve => setImmediate(resolve))
+  state.unfinished = [{type:"idle",outcome:"succeeded"},{type:"assistant",content:[{type:"text",text:"答"}]},{type:"user",id:"msg2",text:"\n問題：第二問"}]
+  await ask()
+  // 收錄還在進行，提示要留著。
+  assert.deepEqual(bottom({elements}).children, ["正在把追問收進摘要…"])
+  wait.resolve({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案"})})
+  await pending
+  assert.deepEqual(bottom({elements}).children, ["這段追問還沒收進摘要，談完按 R"])
+  assert.equal(elements().some(e => e.type === "text" && e.children.includes("結論已收進摘要")), false)
+})
+
+test("主對話自動更新時，追問頁仍顯示已收進", async t => {
+  const {ask,refresh,state,elements,effects} = setup()
+  state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
+  state.generate = async () => ({text: JSON.stringify({goal:"G",decisions:"D",delta:"E",visual:"V",discussion:"採用甲案"})})
+  await ask()
+  await refresh()
+  const wait = Promise.withResolvers()
+  state.generate = () => wait.promise
+  state.messages.push({type:"assistant",id:"a2",time:{completed:2},content:[]})
+  t.mock.timers.enable({apis: ["setTimeout"]})
+  effects[0]()
+  t.mock.timers.tick(350)
+  t.mock.timers.reset()
+  assert.equal(elements().some(e => e.type === "text" && e.children.includes("整理中…")), true)
+  assert.equal(bottom({elements}).props.fg, "green")
+  wait.reject(Error("stop"))
+  await new Promise(resolve => setImmediate(resolve))
+})
+
 test("追問頁說明最新的追問是否已收進摘要，重新開啟後仍看得到", async () => {
   const {commands,ask,refresh,state,saved,children,elements} = setup()
-  const line = panel => panel.elements().filter(e => e.type === "text").findLast(e => /收進摘要/.test(e.children.join("")))
+  const line = bottom
   const page = {elements}
   state.messages.push({type:"assistant",id:"a1",time:{completed:1},content:[]})
   await ask()
