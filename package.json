@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --test summary.test.mjs tui.test.mjs",
-    "check": "tsc --noEmit --strict --skipLibCheck --module nodenext --jsx preserve --jsxImportSource @opentui/solid --allowImportingTsExtensions tui.tsx"
+    "test": "node --experimental-strip-types --test summary.test.mjs tui.test.mjs gui.test.mjs",
+    "check": "tsc --noEmit --strict --skipLibCheck --module nodenext --jsx preserve --jsxImportSource @opentui/solid --allowImportingTsExtensions tui.tsx && tsc -p gui"
   },
   "exports": {
-    "./tui": "./tui.tsx"
+    "./tui": "./tui.tsx",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.6",

@@ -1,0 +1,114 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import ts from "typescript"
+import { readFileSync } from "node:fs"
+import { diagram } from "./comparison/html.ts"
+import { activity, excerpt, parseSteps } from "./gui/steps.ts"
+
+test("對話倒序轉時間軸，只保留可見內容、工具狀態與檔名", () => {
+  const steps = activity([
+    { type: "idle", outcome: "failed" },
+    { type: "assistant", time: { completed: 1 }, content: [
+      { type: "reasoning", text: "私密" },
+      { type: "tool", name: "patch", state: { status: "completed", input: "私密" } },
+      { type: "tool", name: "shell", state: { status: "error", content: "私密" } },
+      { type: "tool", name: "read", state: { status: "running" } },
+      { type: "text", text: "驗證未通過" },
+    ], snapshot: { files: ["私密/a.ts"] } },
+    { type: "user", text: "token=私密" },
+  ])
+  assert.deepEqual(steps, ["提問｜[遮蔽]", "完成｜套用修改", "失敗｜執行指令", "進行中｜讀取檔案",
+    "助手｜驗證未通過", "變更 1 個檔案｜a.ts", "回合失敗"])
+})
+
+test("流程保留順序，限制步數與文字長度", () => {
+  assert.deepEqual(parseSteps(" 開始\r\n\n結束 "), ["開始", "結束"])
+  for (const input of ["一", "步\n".repeat(9), "a\n" + "字".repeat(61), "a\nb\u0000c"])
+    assert.deepEqual(parseSteps(input), [])
+})
+
+test("模型輸出只作為文字", () => {
+  const html = diagram(parseSteps("A&B\n</span><script>alert(1)</script>"))
+  assert.match(html, /A&amp;B/)
+  assert.match(html, /&lt;script&gt;/)
+  assert.equal(html.match(/<script>/g).length, 1)
+})
+
+test("原生面板播放、暫停、換對話、減少動態和關閉時的計時器", async () => {
+  const code = ts.transpileModule(readFileSync("gui/init.ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const exports = {}, jobs = new Set()
+  const node = (props, children) => ({ ...props, children })
+  const modules = {
+    "@opencode/plugin": { default: { defineWindow: fn => fn } },
+    "@opencode/ui": { default: { col: node, row: node, canvas: node, text: s => s, button: node, virtualList: node } },
+    "./steps.ts": { parseSteps, activity, excerpt },
+  }
+  let request, onChange
+  Function("require", "exports", "task", code)(id => modules[id], exports, {
+    spawn(fn) { request = fn() },
+    delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
+  })
+  let panel, action, now = 0, id = "a", reduced = false
+  const services = {
+    Layout: { OpenPanel() {} }, Sessions: { Routed: () => ({ id }), Changed: { Connect(fn) { onChange = fn } } },
+    Server: { async RequestAsync(method, path) {
+      assert.equal(method, "GET")
+      assert.equal(path, "/api/session/a/message?order=desc&limit=30")
+      return { ok: true, json: { data: [{ type: "user", text: "目前對話" }] } }
+    } },
+    App: { ReducedMotion: () => reduced }, System: { Now: () => now },
+  }
+  exports.default({
+    GetService: name => services[name],
+    CreateSignal: () => ({ Fire() {}, Version: () => 0 }),
+    AddCommand() {}, AddCodeBlockAction: a => action = a, AddPanel: p => panel = p,
+  })
+  const render = () => panel.render({ Memo: (_, __, fn) => fn(), Handler: fn => fn }, { sessionId: id }).children
+  const press = text => render()[2].children.find(b => b.text === text).onPress()
+  function tick(ms) {
+    now += ms
+    assert.equal(jobs.size, 1)
+    const [fn] = jobs
+    jobs.delete(fn)
+    fn()
+  }
+  action.run({ sessionId: id, code: "開始\n過程\n完成" })
+  tick(1000)
+  assert.equal(render()[1].renderRow(0).children[0].shapes.at(-1).endAngle, Math.PI / 2)
+  press("暫停")
+  assert.equal(jobs.size, 0)
+  press("繼續")
+  tick(1000)
+  assert.equal(render()[1].scrollToIndex, 1)
+  press("下一步")
+  assert.equal(render()[1].scrollToIndex, 2)
+  press("上一步")
+  press("重播")
+  id = "b"
+  tick(100)
+  assert.equal(jobs.size, 0)
+  reduced = true
+  action.run({ sessionId: id, code: "其他\n完成" })
+  assert.equal(jobs.size, 0)
+  press("播放")
+  tick(2000)
+  assert.equal(render()[1].scrollToIndex, 1)
+  assert.equal(jobs.size, 0)
+  id = "a"
+  assert.equal(render()[1].scrollToIndex, 0)
+  press("重播")
+  panel.onClose({ sessionId: "a" })
+  assert.equal(jobs.size, 0)
+  panel.onFocus({ sessionId: id })
+  await request
+  assert.equal(render()[1].renderRow(0).children[1], "提問｜目前對話")
+  onChange({ id, busy: true })
+  const old = request
+  onChange({ id, busy: false })
+  assert.notEqual(request, old)
+  panel.onClose({ sessionId: id })
+  await request
+  assert.equal(render()[1].text, "讀取最近對話")
+})

@@ -1,6 +1,23 @@
 # opencode-show-me
 OpenCode sidebar for conversation summaries, visual explanations, and follow-up questions.
 
+## Desktop 圖解（GUI）
+
+使用 OpenCode Desktop 實驗性 GUI 契約 1.22，以原生 `ui.canvas` 繪圖，不要求 `embeds` 權限。將本專案的絕對 URI（例如 `file:///C:/tools/opencode-show-me`）加到 `opencode.json(c)` 的 `plugins`，在 Desktop 確認來源。套件也包含 TUI；若原本已在 `cli.json` 登記，先備份並避免重複註冊。不使用 GUI 時可在 Desktop 的外掛設定停用。`comparison/html.ts` 僅保留作比較，外掛不載入。
+
+進入對話，輸入 `/show-me` 或在側邊新增分頁選 Show Me。面板取得焦點時會讀取目前對話最近 30 筆訊息，依時間播放最後 8 項行為：提問、助手回覆節錄、工具執行狀態與變更檔名。回合從忙碌轉為閒置時更新，也可按「重新整理」。讀取失敗時改用 Desktop 可取得的對話文字。內容僅在本機整理，不另送模型；工具完成只表示工具呼叫結束，不能據此判定測試通過。
+
+若要指定流程，可請助手「以 show-me 程式碼區塊列出 2 到 8 步，每行一步，省略編號，每步最多 60 字」，等回覆完成，按區塊旁的「Show Me：播放圖解」。按「最近行為」回到對話時間軸。
+
+```show-me
+收到使用者的問題
+整理摘要與步驟
+繪製流程圖
+在側邊面板播放
+```
+
+每兩秒前進一步。上一步、下一步會暫停自動播放，重播從頭開始。系統偏好減少動態效果時手動開始。關閉面板後需重新選取流程。GUI 只播放線性文字步驟，不執行輸入的 SVG 或腳本，也不另呼叫模型。自動摘要與獨立追問目前限 TUI。
+
 ## TUI 操作
 
 ### 安裝與移除
