@@ -75,7 +75,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   const node = (props, children) => ({ ...props, children })
   const modules = {
     "@opencode/plugin": { default: { defineWindow: fn => fn } },
-    "@opencode/ui": { default: { col: node, row: node, frame: node, markdown: node, canvas: node, text: s => s, button: node, virtualList: node } },
+    "@opencode/ui": { default: { col: node, row: node, frame: node, markdown: node, canvas: node, text: s => s, button: node, keybind: node, virtualList: node } },
     "./steps.ts": { parseSteps, activity, excerpt, chart, latestDiagram, context },
     "./analysis.ts": analysis,
   }
@@ -84,9 +84,11 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
     spawn(fn) { request = fn() },
     delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
   })
-  let panel, action, now = 0, id = "a", reduced = false
+  let panel, action, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, messages = [{ type: "user", text: "目前對話" }]
+  const commands = new Map()
   const services = {
-    Layout: { OpenPanel() {} }, Sessions: { Routed: () => ({ id, providerId:"demo", modelId:"demo" }), Changed: { Connect(fn) { onChange = fn } } },
+    Layout: { OpenPanel() {}, PanelState: () => state },
+    Commands: { Keybind: name => name === unbound ? null : commands.get(name.split(".")[1]).bind }, Sessions: { Routed: () => ({ id, providerId:"demo", modelId:"demo" }), Changed: { Connect(fn) { onChange = fn } } },
     Server: { async RequestAsync(method, path, body) {
       if (method === "POST") {
         assert.equal(path,"/api/experimental/generate/text")
@@ -94,17 +96,17 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
       }
       assert.equal(method, "GET")
       assert.equal(path, "/api/session/a/message?order=desc&limit=30")
-      return { ok: true, json: { data: [{ type: "user", text: "目前對話" }] } }
+      return { ok: true, json: { data: messages } }
     } },
     App: { ReducedMotion: () => reduced }, System: { Now: () => now },
   }
   exports.default({
     GetService: name => services[name],
     CreateSignal: () => ({ Fire() {}, Version: () => 0 }),
-    AddCommand() {}, AddCodeBlockAction: a => action = a, AddPanel: p => panel = p,
+    AddCommand: c => commands.set(c.id, c), AddCodeBlockAction: a => action = a, AddPanel: p => panel = p,
   })
-  const render = () => panel.render({ Memo: (_, __, fn) => fn(), Handler: fn => fn }, { sessionId: id, width: 300 }).children
-  const press = text => render()[2].children.find(b => b.text === text).onPress()
+  const render = () => panel.render({ Memo: (_, version, fn) => { memo = version; return fn() }, Handler: fn => fn }, { sessionId: id, width: 300 }).children
+  const press = text => render()[2].children.map(pair => pair.children[0]).find(b => b.text === text).onPress()
   function tick(ms) {
     now += ms
     assert.equal(jobs.size, 1)
@@ -122,6 +124,33 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.equal(render()[1].scrollToIndex, 1)
   press("下一步")
   assert.equal(render()[1].scrollToIndex, 2)
+  // 快捷鍵與按鈕結果相同；在頭尾再按不會超出範圍。
+  commands.get("next").run()
+  assert.equal(render()[1].scrollToIndex, 2)
+  commands.get("prev").run()
+  assert.equal(render()[1].scrollToIndex, 1)
+  commands.get("play").run()
+  assert.equal(jobs.size, 1)
+  commands.get("play").run()
+  assert.equal(jobs.size, 0)
+  commands.get("replay").run()
+  assert.equal(render()[1].scrollToIndex, 0)
+  commands.get("prev").run()
+  assert.equal(render()[1].scrollToIndex, 0)
+  assert.equal(jobs.size, 1)
+  press("暫停")
+  // 每個按鈕旁都有對應的按鍵；清除按鍵後畫面要重建並移除標示，面板隱藏時停用。
+  const chips = () => [render()[0].children[1], ...render()[2].children].map(pair => pair.children[1]?.command)
+  assert.deepEqual(chips(), ["recent", "prev", "play", "next", "replay"].map(name => "opencode-show-me." + name))
+  const before = memo
+  unbound = "opencode-show-me.next"
+  assert.equal(chips()[3], undefined)
+  assert.notEqual(memo, before)
+  assert.equal(commands.get("next").enabled(), true)
+  state = "listed"
+  assert.equal(commands.get("next").enabled(), false)
+  press("下一步")
+  press("下一步")
   press("上一步")
   press("重播")
   id = "b"
@@ -148,13 +177,29 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   render()[1].children[6].children[0].onPress()
   await request
   assert.equal(render()[1].children[7],"驗證｜確認修正有效")
-  press("下一步")
+  // AI 圖解有兩格，對話只有一個步驟；快捷鍵要依圖解的格數停在最後一格。
+  commands.get("next").run()
   assert.equal(render()[1].children[7],undefined)
+  assert.equal(render()[0].children[2], "2 / 2")
+  commands.get("next").run()
+  assert.equal(render()[0].children[2], "2 / 2")
+  // 原圖沒有播放按鈕，按快捷鍵不會啟動計時器或換步；重新整理仍可用。
+  render()[1].children[0].children.find(b => b.text === "時序").onPress()
+  messages = [{ type: "assistant", time: { completed: 1 }, content: [{ type: "text", text: "```mermaid\nflowchart TD\nA --> B\n```" },
+    { type: "tool", name: "read", state: { status: "completed" } }] }]
+  commands.get("recent").run()
+  await request
+  assert.equal(render()[1].children[3].source, "```mermaid\nflowchart TD\nA --> B\n```")
+  assert.equal(render()[2], false)
+  for (const name of ["next", "play", "replay", "prev"]) commands.get(name).run()
+  assert.equal(jobs.size, 0)
+  render()[1].children[0].children.find(b => b.text === "時序").onPress()
+  assert.equal(render()[0].children[2], "1 / 2")
   onChange({ id, busy: true })
   const old = request
   onChange({ id, busy: false })
   assert.notEqual(request, old)
   panel.onClose({ sessionId: id })
   await request
-  assert.equal(render()[1].text, "讀取最近對話")
+  assert.equal(render()[1].children[0].text, "讀取最近對話")
 })

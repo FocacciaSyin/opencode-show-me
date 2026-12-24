@@ -12,6 +12,16 @@ function lengthOf(flow: Flow) {
   return flow.mode === "AI 圖解" && flow.plan ? flow.plan.frames.length || flow.plan.edges.length : flow.steps.length
 }
 
+// B、N、P、S、U 取自 back、next、play、start、update；避開 Desktop 已使用的 Alt+Shift+K、R、W。
+const shortcuts = [
+  { id: "prev", title: "上一步", bind: "alt+shift+b" },
+  { id: "play", title: "播放或暫停", bind: "alt+shift+p" },
+  { id: "next", title: "下一步", bind: "alt+shift+n" },
+  { id: "replay", title: "重播", bind: "alt+shift+s" },
+  { id: "recent", title: "讀取最近對話", bind: "alt+shift+u" },
+] as const
+type Action = typeof shortcuts[number]["id"]
+
 export default plugin.defineWindow(ctx => {
   const layout = ctx.GetService("Layout")
   const app = ctx.GetService("App")
@@ -19,6 +29,7 @@ export default plugin.defineWindow(ctx => {
   const system = ctx.GetService("System")
   const server = ctx.GetService("Server")
   const timeline = ctx.GetService("Timeline")
+  const commands = ctx.GetService("Commands")
   const changed = ctx.CreateSignal()
   const flows = new Map<string, Flow>()
 
@@ -149,6 +160,19 @@ export default plugin.defineWindow(ctx => {
     })
   }
 
+  // 按鈕與快捷鍵共用同一套動作，無法執行時不做任何事。
+  function act(id: string, action: Action) {
+    if (action === "recent") return recent(id)
+    const flow = flows.get(id)
+    // 原圖是靜態圖，沒有步驟可播放。
+    if (!flow?.steps.length || flow.mode === "原圖") return
+    const last = flow.index >= lengthOf(flow) - 1
+    if (action === "prev" && flow.index > 0) play(id, flow, false, flow.index - 1)
+    if (action === "next" && !last) play(id, flow, false, flow.index + 1)
+    if (action === "play" && !last) play(id, flow, !flow.timer)
+    if (action === "replay") { flow.elapsed = 0; play(id, flow, true, 0) }
+  }
+
   sessions.Changed.Connect(session => {
     const flow = flows.get(session.id)
     if (!flow?.recent || sessions.Routed()?.id !== session.id) return
@@ -166,6 +190,15 @@ export default plugin.defineWindow(ctx => {
     id: "open", title: "Show Me：開啟圖解", slash: { name: "show-me" },
     requiresSession: true, run: () => layout.OpenPanel("flow"),
   })
+  for (const { id, title, bind } of shortcuts) ctx.AddCommand({
+    id, title: `Show Me：${title}`, bind, editable: true, requiresSession: true,
+    // 面板沒顯示時停用，讓按鍵留給其他功能。
+    enabled: () => layout.PanelState("flow") === "visible",
+    run: () => {
+      const session = sessions.Routed()
+      if (session) act(session.id, id)
+    },
+  })
   ctx.AddPanel({
     id: "flow", title: "Show Me", width: 400,
     onFocus({ sessionId }) {
@@ -181,11 +214,19 @@ export default plugin.defineWindow(ctx => {
       const flow = flows.get(id)
       const version = changed.Version()
       const reduced = app.ReducedMotion()
-      return view.Memo("flow", JSON.stringify([id, version, reduced, width]), () => {
+      const binds = shortcuts.map(s => commands.Keybind(`opencode-show-me.${s.id}`))
+      return view.Memo("flow", JSON.stringify([id, version, reduced, width, binds]), () => {
+        // 按鈕旁顯示目前的按鍵；使用者在設定清除按鍵後就不顯示。
+        const control = (text: string, action: Action, disabled = false) =>
+          ui.row({ align: "center", gap: 4 }, [
+            ui.button({ text, disabled, onPress: view.Handler(() => act(id, action)) }),
+            binds[shortcuts.findIndex(s => s.id === action)] &&
+              ui.keybind({ command: `opencode-show-me.${action}` }),
+          ])
         if (!flow?.steps.length) return ui.col({ pad: 16, gap: 12 }, [
           ui.text(flow?.notice ?? (flow ? "請提供 2 至 8 個步驟，每步一行，最多 60 字。" :
             "從目前對話整理最近的提問、操作與結果。"), { wrap: true }),
-          ui.button({ text: "讀取最近對話", onPress: view.Handler(() => recent(id)) }),
+          control("讀取最近對話", "recent"),
           ui.button({ text: "播放範例", onPress: view.Handler(() => open(id, example)) }),
         ])
         const { steps, index, elapsed, timer } = flow
@@ -200,7 +241,7 @@ export default plugin.defineWindow(ctx => {
         return ui.col({ w: "full", h: "full", pad: 12, gap: 12 }, [
           ui.row({ w: "full", align: "center", justify: "between", wrap: true, gap: 6 }, [
             ui.text(plan ? "逐步圖解" : flow.recent ? "最近行為" : "流程圖解", { weight: "semibold", size: 16 }),
-            button(flow.recent ? "重新整理" : "最近行為", () => recent(id)),
+            control(flow.recent ? "重新整理" : "最近行為", "recent"),
             !original && count > 0 && ui.text(`${index + 1} / ${count}`, { color: "text-weak" }),
           ]),
           flow.recent ? ui.col({ w: "full", grow: 1, scrollY: true, gap: 12 }, [
@@ -243,11 +284,11 @@ export default plugin.defineWindow(ctx => {
               ])
             },
           }),
-          !original && count > 1 && ui.row({ gap: 6, wrap: true }, [
-            button("上一步", () => play(id, flow, false, index - 1), index === 0),
-            button(last ? "已完成" : timer ? "暫停" : index || elapsed ? "繼續" : "播放", () => play(id, flow, !timer), last),
-            button("下一步", () => play(id, flow, false, index + 1), last),
-            button("重播", () => { flow.elapsed = 0; play(id, flow, true, 0) }),
+          !original && count > 1 && ui.row({ gap: 8, wrap: true }, [
+            control("上一步", "prev", index === 0),
+            control(last ? "已完成" : timer ? "暫停" : index || elapsed ? "繼續" : "播放", "play", last),
+            control("下一步", "next", last),
+            control("重播", "replay"),
           ]),
         ])
       })
