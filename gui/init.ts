@@ -164,8 +164,8 @@ export default plugin.defineWindow(ctx => {
   function act(id: string, action: Action) {
     if (action === "recent") return recent(id)
     const flow = flows.get(id)
-    // 原圖是靜態圖，沒有步驟可播放。
-    if (!flow?.steps.length || flow.mode === "原圖") return
+    // 原圖和只有一步的圖解沒有播放按鈕，快捷鍵也不動作。
+    if (!flow?.steps.length || flow.mode === "原圖" || lengthOf(flow) < 2) return
     const last = flow.index >= lengthOf(flow) - 1
     if (action === "prev" && flow.index > 0) play(id, flow, false, flow.index - 1)
     if (action === "next" && !last) play(id, flow, false, flow.index + 1)

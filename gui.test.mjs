@@ -84,7 +84,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
     spawn(fn) { request = fn() },
     delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
   })
-  let panel, action, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, messages = [{ type: "user", text: "目前對話" }]
+  let panel, action, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, messages = [{ type: "user", text: "目前對話" }], aiPlan = plan
   const commands = new Map()
   const services = {
     Layout: { OpenPanel() {}, PanelState: () => state },
@@ -92,7 +92,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
     Server: { async RequestAsync(method, path, body) {
       if (method === "POST") {
         assert.equal(path,"/api/experimental/generate/text")
-        return {ok:true,json:{data:{text:body.prompt.includes("指定節點") ? "確認修正有效" : JSON.stringify(plan)}}}
+        return {ok:true,json:{data:{text:body.prompt.includes("指定節點") ? "確認修正有效" : JSON.stringify(aiPlan)}}}
       }
       assert.equal(method, "GET")
       assert.equal(path, "/api/session/a/message?order=desc&limit=30")
@@ -105,6 +105,11 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
     CreateSignal: () => ({ Fire() {}, Version: () => 0 }),
     AddCommand: c => commands.set(c.id, c), AddCodeBlockAction: a => action = a, AddPanel: p => panel = p,
   })
+  // 按鍵要和 README 的表格一致，游標在輸入框時也有效。
+  assert.deepEqual([...commands.values()].filter(c => c.bind).map(c => [c.id, c.bind, c.editable]), [
+    ["prev", "alt+shift+b", true], ["play", "alt+shift+p", true], ["next", "alt+shift+n", true],
+    ["replay", "alt+shift+s", true], ["recent", "alt+shift+u", true],
+  ])
   const render = () => panel.render({ Memo: (_, version, fn) => { memo = version; return fn() }, Handler: fn => fn }, { sessionId: id, width: 300 }).children
   const press = text => render()[2].children.map(pair => pair.children[0]).find(b => b.text === text).onPress()
   function tick(ms) {
@@ -183,6 +188,17 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.equal(render()[0].children[2], "2 / 2")
   commands.get("next").run()
   assert.equal(render()[0].children[2], "2 / 2")
+  // 只有一步的圖解沒有播放按鈕，按重播不會清掉節點解說。
+  aiPlan = { ...plan, frames: [[0, "failed"]] }
+  messages = [{ type: "user", text: "新的對話" }]
+  commands.get("recent").run()
+  await request
+  assert.equal(render()[0].children[2], "1 / 1")
+  assert.equal(render()[2], false)
+  render()[1].children[6].children[0].onPress()
+  await request
+  commands.get("replay").run()
+  assert.equal(render()[1].children[7], "驗證｜確認修正有效")
   // 原圖沒有播放按鈕，按快捷鍵不會啟動計時器或換步；重新整理仍可用。
   render()[1].children[0].children.find(b => b.text === "時序").onPress()
   messages = [{ type: "assistant", time: { completed: 1 }, content: [{ type: "text", text: "```mermaid\nflowchart TD\nA --> B\n```" },
