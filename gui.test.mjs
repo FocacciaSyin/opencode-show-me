@@ -235,7 +235,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.equal(render()[0].children[2], "2 / 2")
   // 停在操作紀錄時離開再返回，留在操作紀錄，角色圖與流程圖的結果也還在。
   tab("操作紀錄").onPress()
-  const sent = posts
+  let sent = posts
   action.run({ sessionId: id, code: "開始\n完成" })
   action.run({ sessionId: id, code: "其他\n完成" })
   commands.get("recent").run()
@@ -249,6 +249,22 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   await settle()
   assert.equal(render()[0].children[0], "流程圖")
   assert.equal(posts, sent)
+  // 更新期間把舊角色圖按到最後一格，新結果卻沒有角色圖時，改從操作紀錄第一步顯示。
+  tab("角色圖").onPress()
+  gate = new Promise(done => release = done)
+  answer = { summary: "只有流程", flow: flowPlan }
+  messages = [{ type: "user", text: "換個主題" }]
+  commands.get("recent").run()
+  await settle()
+  commands.get("next").run()
+  commands.get("next").run()
+  assert.equal(render()[0].children[2], "3 / 3")
+  release()
+  await settle()
+  assert.equal(posts, ++sent)
+  assert.equal(render()[0].children[0], "操作紀錄")
+  assert.equal(render()[1].children[2], "提問｜換個主題")
+  tab("流程圖").onPress()
   // 分析失敗時保留上一份圖；重新取得焦點不重試，按重新整理才重試。
   answer = undefined
   messages = [{ type: "user", text: "新的對話" }]

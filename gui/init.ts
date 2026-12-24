@@ -107,7 +107,8 @@ export default plugin.defineWindow(ctx => {
     }
     // 等待期間可能重新整理過，改用目前畫面上的那一份。
     const current = flows.get(id)
-    if (current?.study === study && study.state === "done" && planOf(current)) {
+    // 新結果可能少一張圖，步數會變，所以停在這兩個分頁時都從第一步重播。
+    if (current?.study === study && study.state === "done" && (current.mode === "角色圖" || current.mode === "流程圖")) {
       current.elapsed = 0
       play(id, current, !app.ReducedMotion(), 0)
     } else changed.Fire()
