@@ -1,7 +1,7 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { activity, context, excerpt, parseSteps, chart, latestDiagram, keyHint, digest, clock } from "./steps.ts"
-import { instruction, tidy, modelOf } from "./analysis.ts"
+import { instruction, tidy, parts, modelOf } from "./analysis.ts"
 
 // 一份對話的圖解。key 是對話內容的識別值，用來判斷有沒有新訊息；更新期間 text 先沿用上一份。
 type Study = { key: string; state: "loading" | "done" | "failed"; text?: string; time?: number }
@@ -276,8 +276,11 @@ export default plugin.defineWindow(ctx => {
             ]),
             ui.col({ w: "full", grow: 1, scrollY: true, gap: 12 }, [
               (status || stamp) && ui.text([status, stamp].filter(Boolean).join("　"), { wrap: true, size: 12, color: "text-weak" }),
-              // 圖解是模型寫的 Markdown：文字、表格、程式碼區塊與 Mermaid 圖都交給 Desktop 顯示。
-              study?.text ? ui.markdown({ key: "study", w: "full", source: study.text }) : heading("操作紀錄"),
+              // 圖解是模型寫的 Markdown。程式碼區塊用只顯示原文的元件，文字、表格與檢查過的 Mermaid 圖交給 Desktop 排版。
+              study?.text ? ui.col({ key: "study", w: "full", gap: 8 }, parts(study.text).map(part => part.kind === "code"
+                ? ui.code({ w: "full", content: part.text, language: part.language, wrap: true })
+                : ui.markdown({ w: "full", source: part.kind === "mermaid" ? "```mermaid\n" + part.text + "\n```" : part.text })))
+                : heading("操作紀錄"),
               // 圖解還沒整理好時，先顯示不必呼叫模型的操作紀錄。
               !study?.text && diagram(chart(flow.steps, -1)),
               extra.length > 0 && ui.collapsible({

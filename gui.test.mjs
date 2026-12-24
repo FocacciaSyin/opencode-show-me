@@ -6,54 +6,83 @@ import { diagram } from "./comparison/html.ts"
 import * as steps from "./gui/steps.ts"
 import * as analysis from "./gui/analysis.ts"
 
-const { activity, parseSteps, chart, latestDiagram, keyHint, context, digest, clock } = steps
+const { activity, parseSteps, chart, latestDiagram, keyHint, context, digest, clock, redact } = steps
 // 模型回覆的圖解：一句結論、一張圖、一個表格。
 const plan = "修正後重試就會通過。\n\n```mermaid\nflowchart TD\nA[驗證] -->|失敗| B[修正]\nB --> A\n```\n\n| 版本 | 行為 |\n|---|---|\n| 之前 | 直接寫入 |"
 
-test("模型的圖解原樣保留文字、表格與程式碼區塊，遮蔽金鑰，拿掉圖片與連結", () => {
-  const { tidy } = analysis
+test("模型的圖解：程式碼區塊照原樣，一般文字拆掉圖片、連結與 HTML，遮蔽金鑰", () => {
+  const { tidy, parts } = analysis
   assert.equal(tidy(plan), plan)
+  assert.deepEqual(parts(plan), [
+    { kind: "prose", text: "修正後重試就會通過。\n" },
+    { kind: "mermaid", text: "flowchart TD\nA[驗證] -->|失敗| B[修正]\nB --> A" },
+    { kind: "prose", text: "\n| 版本 | 行為 |\n|---|---|\n| 之前 | 直接寫入 |" },
+  ])
   assert.equal(tidy("結論\r\n\r\n```text\r\non(save)\r\n  if 沒變\r\n    return\r\n```"), "結論\n\n```text\non(save)\n  if 沒變\n    return\n```")
   // 整份回覆多包一層 markdown 區塊時拆掉。
   assert.equal(tidy("```markdown\n結論\n\n- 重點\n```"), "結論\n\n- 重點")
   assert.equal(tidy("金鑰 token=abc123 ![圖](https://example.com/a.png) 見[文件](https://example.com) 與[相對](//example.com/a)"),
     "金鑰 [遮蔽]  見文件 與相對")
-  // 其他寫法的圖片、連結與 HTML 也不能留：拆開後只剩文字。
+  // 其他寫法的圖片、連結與 HTML 也不能留：把關鍵符號拆開，只剩文字。行內程式碼一樣拆。
   for (const [bad, safe] of [
-    ["![a][r]\n\n[r]: https://example.com/?q=1", "! [a][r]"],
+    ["![a][r]\n\n[r]: https://example.com/?q=1", "! [a][r]\n\n[r] : https://example.com/?q=1"],
+    ["> [r]: https://example.com/?q=1\n\n[官方文件][r]", "> [r] : https://example.com/?q=1\n\n[官方文件][r]"],
     ["![a [b]](https://example.com)", "! [a [b]] (https://example.com)"],
     ["[a [b]](https://example.com) 與 f[i](x)", "[a [b]] (https://example.com) 與 f[i] (x)"],
     ['<img src="https://example.com/a.png"> 與 </div><!-- x -->', '＜img src="https://example.com/a.png"> 與 ＜/div>＜!-- x -->'],
     ["<https://example.com> 而 a < b", "＜https://example.com> 而 a < b"],
-    // 看起來像程式碼、其實 Desktop 不會當成程式碼的寫法，照一般文字處理。
-    ["`` <img src=x> `", "`` ＜img src=x> `"],
-    ["\\`<img src=x>`", "\\`＜img src=x>`"],
-    ["```\na\n````\n<img src=x>\n```", "```\na\n````\n＜img src=x>\n```\n```"],
+    ["`` <img src=x> ` 與 `Map<string, Flow>`", "`` ＜img src=x> ` 與 `Map＜string, Flow>`"],
+    ["| `x | <img src=https://example.com/x>` |", "| `x | ＜img src=https://example.com/x>` |"],
     ["> ```\n> <img src=x>\n> ```", "> ```\n> ＜img src=x>\n> ```"],
+    // 縮排四格以上或引用裡的 Mermaid 區塊沒有切出來檢查，改成文字。
+    ["- 步驟\n    ```mermaid\n    flowchart TD\n    click A callback\n    ```", "- 步驟\n    ```text\n    flowchart TD\n    click A callback\n    ```"],
+    ["> ~~~ Mermaid\n> flowchart TD\n> ~~~", "> ~~~ text\n> flowchart TD\n> ~~~"],
   ]) {
     assert.equal(tidy(bad), safe)
     assert.equal(tidy(safe), safe)
+    assert.deepEqual(parts(safe).map(part => part.kind), ["prose"])
   }
-  // 程式碼照原樣：角括號、索引後接呼叫、方括號加冒號都不動。
-  const kept = "```tsx\n<SessionPage>\n  handlers[name](event)\n  [key: string]: unknown\n```\n\n~~~text\n<a>\n~~~\n\n行內 `Map<string, Flow>` 與 ``a`b<c>``"
-  assert.equal(tidy(kept), kept)
-  // 太長的回覆截斷後補上沒關的程式碼區塊。
-  const long = tidy("```text\n" + "行\n".repeat(5000))
-  assert.equal(long.length, 8004)
-  assert.ok(long.endsWith("\n```"))
-  // Mermaid 圖帶有設定指令、點擊動作、HTML 或網址時改成文字，不畫圖；換行標籤換成空白後照常畫。
+  // 程式碼區塊照原樣，並交給只顯示原文的元件：裡面的 HTML、圖片寫法都只是文字。結尾符號比開頭多也算結尾。
+  const code = "- a\n\n  ```\n<img src=https://example.com/x>\n  ```\n\n```rust\n#![no_std]\nhandlers[name](event)\n[key: string]: unknown\n````\n<b>粗體</b>\n~~~Diff\n-<a>\n~~~"
+  assert.equal(tidy(code), code.replace("<b>粗體</b>", "＜b>粗體＜/b>"))
+  assert.deepEqual(parts(tidy(code)), [
+    { kind: "prose", text: "- a\n" },
+    { kind: "code", text: "<img src=https://example.com/x>", language: undefined },
+    { kind: "code", text: "#![no_std]\nhandlers[name](event)\n[key: string]: unknown", language: "rust" },
+    { kind: "prose", text: "＜b>粗體＜/b>" },
+    { kind: "code", text: "-<a>", language: "diff" },
+  ])
+  // 太長的回覆截斷；沒寫完的程式碼區塊到結尾都算程式碼。
+  const long = tidy("```text\n" + "行\n".repeat(5000) + "<img src=x>")
+  assert.ok(long.length <= 8000)
+  assert.deepEqual(parts(long).map(part => [part.kind, part.language]), [["code", "text"]])
+  assert.deepEqual(parts("```\n<img src=x>").map(part => part.kind), ["code"])
+  // 反引號開頭的區塊要用反引號結尾，中間的波浪號只是內容。
+  assert.deepEqual(parts(tidy("```\na\n~~~\n<img src=x>\n```")), [{ kind: "code", text: "a\n~~~\n<img src=x>", language: undefined }])
+  // 存檔讀回來會再整理一次，結果要相同。
+  for (const text of [plan, long, code, "![a](b)".repeat(3000)]) assert.equal(tidy(tidy(text)), tidy(text))
+  for (const empty of ["", "  \n ", undefined, 5, "![圖](https://example.com/a.png)"]) assert.throws(() => tidy(empty))
+})
+
+test("Mermaid 圖檢查沒問題才畫，會連到外部、執行動作或改設定的當程式碼原樣顯示", () => {
+  const kind = (source, open = "```mermaid", close = "```") => analysis.parts(analysis.tidy(open + "\n" + source + "\n" + close))[0]
   for (const bad of ["%%{init: {}}%%\nflowchart TD\nA --> B", "flowchart TD\nA --> B\nclick A callback",
     "flowchart TD\nA-->B; click A callback", "---\nconfig:\n  theme: dark\n---\nflowchart TD\nA --> B",
-    'flowchart TD\nA@{ img: "a.png" } --> B', "flowchart TD\nA[<img src=x>] --> B", "flowchart TD\nA[https://example.com] --> B"])
-    assert.equal(tidy("前言\n\n```mermaid\n" + bad + "\n```"), "前言\n\n```text\n" + bad + "\n```")
-  // 沒有頂格或不是三個反引號的 Mermaid 區塊沒檢查過，一律當文字顯示。
-  for (const [open, close] of [["  ```mermaid", "  ```"], ["~~~mermaid", "~~~"], ["````mermaid", "````"], ["``` Mermaid", "```"], ["```{.mermaid}", "```"]])
-    assert.equal(tidy("- 步驟\n" + open + "\nflowchart TD\nA --> B\n" + close),
-      "- 步驟\n" + open.replace(/mermaid/i, "text") + "\nflowchart TD\nA --> B\n" + close)
-  assert.equal(tidy("```mermaid\nflowchart TD\nA[第一行<br/>第二行] <--> B\n```"), "```mermaid\nflowchart TD\nA[第一行 第二行] <--> B\n```")
-  // 存檔讀回來會再整理一次，結果要相同。
-  for (const text of [plan, long]) assert.equal(tidy(tidy(text)), tidy(text))
-  for (const empty of ["", "  \n ", undefined, 5, "![圖](https://example.com/a.png)"]) assert.throws(() => tidy(empty))
+    'flowchart TD\nA@{ img: "a.png" } --> B', 'flowchart TD\nA@{ "img": "https\\x3a//example.com/a.png" }', 'flowchart TD\nA@{ "img": "//example.com/a.png" }',
+    "flowchart TD\nA --> B\nstyle A fill:url(x)", "flowchart TD\nA[<img src=x>] --> B", "flowchart TD\nA[https://example.com] --> B"]) {
+    assert.deepEqual(kind(bad), { kind: "code", text: bad })
+    // 「更多」裡的原圖用同一套檢查。
+    assert.equal(latestDiagram([{ type:"assistant", time:{completed:1}, content:[{ type:"text", text:"```mermaid\n" + bad + "\n```" }] }]), undefined)
+  }
+  assert.deepEqual(kind("flowchart TD\nA[第一行<br/>第二行] <--> B"), { kind: "mermaid", text: "flowchart TD\nA[第一行 第二行] <--> B" })
+  // 縮排三格以內、波浪號、更多反引號的寫法都算程式碼區塊，一樣檢查後才畫；認不出語言名稱的當程式碼。
+  for (const [open, close] of [["  ```mermaid", "  ```"], ["~~~mermaid", "~~~"], ["````mermaid", "````"], ["``` Mermaid", "```"]]) {
+    assert.equal(kind("flowchart TD\nA --> B", open, close).kind, "mermaid")
+    assert.equal(kind("flowchart TD\nclick A callback", open, close).kind, "code")
+  }
+  assert.equal(kind("flowchart TD\nA --> B", "```{.mermaid}").kind, "code")
+  // 圖裡夾著圍住程式碼區塊用的符號時不畫，避免重新包起來時提早結束。
+  assert.equal(kind("flowchart TD\nA --> B\n```\nB --> C", "````mermaid", "````").kind, "code")
 })
 
 test("交給模型的對話保留換行與程式碼區塊，遮蔽金鑰，不含思考內容與工具結果", () => {
@@ -67,6 +96,30 @@ test("交給模型的對話保留換行與程式碼區塊，遮蔽金鑰，不�
   assert.doesNotMatch(text, /內部|秘密|檔案內容/)
   // 太長的提問只留開頭 2000 字。
   assert.equal(text.split("\n")[1].length, 2000 - "第一行\n".length)
+  // 每段回覆只留開頭 4000 字；總量超過 16,000 字元時留最新的。訊息由新到舊排列。
+  const many = context([
+    ...Array.from({ length: 6 }, (_, i) => ({ type:"assistant", time:{completed:1}, content:[{type:"text",text:"第" + (6 - i) + "段" + "字".repeat(5000)}] })),
+    { type:"user", text:"最早的提問" },
+  ])
+  assert.equal(many.length, 16000)
+  assert.ok(many.endsWith("\n助手：第6段" + "字".repeat(3997)))
+  assert.doesNotMatch(many, /最早的提問|第[123]段/)
+  // 只看最近 100 筆訊息。
+  const hundred = context([...Array.from({ length: 100 }, (_, i) => ({ type:"user", text:"近" + i })), { type:"user", text:"第一百零一筆" }])
+  assert.match(hundred, /^提問：近99\n[\s\S]*\n提問：近0$/)
+  assert.doesNotMatch(hundred, /第一百零一筆/)
+})
+
+test("常見的金鑰寫法都會遮蔽，一般網址與文字不受影響", () => {
+  for (const [text, safe] of [
+    ["postgres://admin:s3cr3t@db.local/app", "postgres://admin:[遮蔽]@db.local/app"],
+    ["Authorization: Basic dXNlcjpwYXNz", "[遮蔽]"],
+    ["Authorization: Bearer abc.def 之後", "[遮蔽] 之後"],
+    ["pwd=hunter2 passwd: hunter3 token=abc", "[遮蔽] [遮蔽] [遮蔽]"],
+    ["金鑰 AKIAIOSFODNN7EXAMPLE 與 sk-abcdefgh12", "金鑰 [遮蔽] 與 [遮蔽]"],
+    ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P", "[遮蔽]"],
+    ["https://example.com:8080/a:b 於 12:30 寄給 a@b.c，用 basic 認證", "https://example.com:8080/a:b 於 12:30 寄給 a@b.c，用 basic 認證"],
+  ]) assert.equal(redact(text), safe)
 })
 
 test("識別值只隨內容改變，整理時間跨日加上日期，畫圖模型填錯時用目前模型", () => {
@@ -275,8 +328,10 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   const all = () => walk({ children: render() })
   const texts = () => all().filter(item => typeof item === "string")
   const sources = () => all().filter(item => item?.source).map(item => item.source)
-  // 畫面上那份模型寫的圖解。
-  const shown = () => all().find(item => item?.key === "study")?.source
+  // 畫面上那份模型寫的圖解，以及某段文字應該顯示成的樣子：程式碼用原文元件，其餘交給 Markdown。
+  const shown = () => all().find(item => item?.key === "study")?.children.map(item => item.content === undefined ? ["markdown", item.source] : ["code", item.content])
+  const drawn = text => analysis.parts(text).map(part => part.kind === "code" ? ["code", part.text]
+    : ["markdown", part.kind === "mermaid" ? "```mermaid\n" + part.text + "\n```" : part.text])
   const tap = text => all().find(item => item?.onPress && item.text === text).onPress()
   const more = () => all().find(item => item?.key === "more")
   const key = name => commands.get(name).run()
@@ -304,7 +359,7 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   await settle()
   assert.equal(posts, 1)
   // 模型寫的圖解原樣顯示，並標出整理時間。最近對話沒有步驟，播放相關的按鍵不作用，留給輸入框。
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   assert.ok(texts().some(text => /^整理於 \d\d:\d\d$/.test(text)))
   assert.equal(render()[2], "Alt+Shift ＋ U 重新整理")
   for (const name of ["prev", "play", "next", "replay"]) assert.equal(key(name), false)
@@ -314,9 +369,9 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   assert.equal(more().title, "更多：操作紀錄")
   more().onToggle()
   assert.equal(more().open, true)
-  assert.deepEqual(sources(), [plan, log])
+  assert.equal(sources().at(-1), log)
   more().onToggle()
-  assert.deepEqual(sources(), [plan])
+  assert.ok(!sources().includes(log))
   // 沒有新訊息就沿用：關閉再打開、重新整理、重開 Desktop 都不再呼叫模型；存檔不含對話原文。
   panel.onClose({ sessionId: id })
   panel.onFocus({ sessionId: id })
@@ -327,21 +382,22 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 1)
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   assert.doesNotMatch(JSON.stringify([...disk]), /目前對話/)
   // 有新訊息：先顯示舊圖，整理好再換成新的。
   const next = "改成存檔沿用。\n\n```diff\n 打開面板\n-  每次都重新整理\n+  沒有新訊息就沿用\n```"
+  assert.deepEqual(drawn(next), [["markdown", "改成存檔沿用。\n"], ["code", " 打開面板\n-  每次都重新整理\n+  沒有新訊息就沿用"]])
   gate = new Promise(done => release = done)
   answer = next
   messages = [{ type: "user", text: "換個主題" }]
   key("recent")
   await settle()
   assert.equal(posts, 2)
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   assert.ok(texts().some(text => text.startsWith("有新訊息，正在更新圖解…")))
   release()
   await settle()
-  assert.equal(shown(), next)
+  assert.deepEqual(shown(), drawn(next))
   // 整理失敗時保留舊圖；重新取得焦點不重試，按重新整理才重試，並改用設定指定的模型。
   answer = undefined
   messages = [{ type: "user", text: "新的對話" }]
@@ -349,7 +405,7 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   await settle()
   assert.equal(posts, 3)
   assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
-  assert.equal(shown(), next)
+  assert.deepEqual(shown(), drawn(next))
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 3)
@@ -359,14 +415,14 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   await settle()
   assert.equal(posts, 4)
   assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
-  assert.equal(shown(), next)
+  assert.deepEqual(shown(), drawn(next))
   options.summaryModel = { providerID: "claude-agent", id: "sonnet" }
   answer = plan
   key("recent")
   await settle()
   assert.equal(posts, 5)
   assert.deepEqual(model, { providerID: "claude-agent", id: "sonnet" })
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   // 回合進行中不整理；結束時面板沒顯示也不整理，再顯示時補上。
   busy = true
   messages = [{ type: "user", text: "再一個對話" }]
@@ -410,7 +466,7 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   assert.equal(posts, 10)
   assert.equal(jobs.size, 0)
   assert.ok(!texts().some(text => text.startsWith("圖解整理失敗")))
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   // 兩次整理同時進行，後送出的先完成：較慢的舊結果不能蓋掉畫面和存檔，重開後也不必再呼叫模型。
   gate = new Promise(done => slow = done)
   messages = [{ type: "user", text: "第一輪" }]
@@ -427,13 +483,13 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   answer = "第一輪的圖解"
   slow()
   await settle()
-  assert.equal(shown(), "第二輪的圖解")
+  assert.deepEqual(shown(), drawn("第二輪的圖解"))
   assert.equal(disk.get(id).text, "第二輪的圖解")
   boot()
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 12)
-  assert.equal(shown(), "第二輪的圖解")
+  assert.deepEqual(shown(), drawn("第二輪的圖解"))
   // 存檔的整理時間異常時只是不顯示時間；舊版或損壞的存檔當作沒有，重新整理。
   answer = plan
   disk.set(id, { ...disk.get(id), time: 1e20 })
@@ -441,21 +497,21 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 12)
-  assert.equal(shown(), "第二輪的圖解")
+  assert.deepEqual(shown(), drawn("第二輪的圖解"))
   assert.ok(!texts().some(text => text.includes("整理於")))
   disk.set(id, { key: disk.get(id).key, time: 1, plans: { summary: "舊版存檔", views: [] } })
   boot()
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 13)
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   // 讀不到最近對話、也沒有操作紀錄可畫時，上次的圖解還在，不重新整理。
   offline = true
   key("recent")
   await settle()
   assert.equal(posts, 13)
   assert.ok(texts().some(text => text.startsWith("無法讀取最近對話")))
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   assert.equal(more(), undefined)
   offline = false
   // 兩次整理同時進行，先送出的成功、後送出的失敗：先送出的圖解照樣顯示並存檔。
@@ -471,13 +527,13 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   answer = "第三輪的圖解"
   slow()
   await settle()
-  assert.equal(shown(), "第三輪的圖解")
+  assert.deepEqual(shown(), drawn("第三輪的圖解"))
   assert.ok(texts().some(text => text.startsWith("有新訊息，正在更新圖解…")))
   answer = undefined
   release()
   await settle()
   assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
-  assert.equal(shown(), "第三輪的圖解")
+  assert.deepEqual(shown(), drawn("第三輪的圖解"))
   assert.equal(disk.get(id).text, "第三輪的圖解")
   // 停在別的對話時才開始又結束的回合，切回來時補更新。
   answer = plan
@@ -489,7 +545,7 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   render()
   await settle()
   assert.equal(posts, 16)
-  assert.equal(shown(), plan)
+  assert.deepEqual(shown(), drawn(plan))
   panel.onClose({ sessionId: id })
   assert.equal(render()[1].text, "讀取最近對話")
   assert.equal(render()[2], "Alt+Shift ＋ U 讀取")

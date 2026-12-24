@@ -6,9 +6,11 @@ export function parseSteps(code: string) {
 }
 
 // 遮蔽常見金鑰，並把控制字元換成空白；保留換行與原本的空白，段落和縮排才不會跑掉。
+// 涵蓋私鑰、網址裡的密碼、「名稱=值」寫法的密碼與權杖、常見服務的金鑰開頭，以及 JWT（三段用句點相連的登入憑證）。
 export function redact(text: string) {
   return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, "[遮蔽]")
-    .replace(/(?:bearer\s+|(?:token|password|api[_-]?key|secret)["']?\s*[:=]\s*["']?)[^\s"',}]+|(?:sk-|ghp_|github_pat_)[\w-]{8,}/gi, "[遮蔽]")
+    .replace(/(:\/\/[^\s:\/@]+:)[^\s@\/]+@/g, "$1[遮蔽]@")
+    .replace(/(?:bearer\s+|(?:token|password|passwd|pwd|api[_-]?key|secret|authorization)["']?\s*[:=]\s*["']?(?:(?:basic|bearer)\s+)?)[^\s"',}]+|(?:sk-|ghp_|github_pat_)[\w-]{8,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+/gi, "[遮蔽]")
     .replace(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e\u2066-\u2069]/g, " ")
 }
 
@@ -108,6 +110,11 @@ export function activity(messages: Message[]) {
   return grouped.slice(-8)
 }
 
+// Mermaid 圖若會連到外部、執行動作或改變設定就不畫：設定指令與設定區塊、點擊動作、圖片節點、樣式裡的網址、HTML、任何網址。
+export function risky(source: string) {
+  return /^\s*---/.test(source) || /%%\{|@\{|url\(|\bhref\b|(?:^|;)\s*(?:click|link|links)\b|<\/?[a-z]|\/\//im.test(source)
+}
+
 export function latestDiagram(messages: Message[]) {
   for (const m of messages) {
     if (m.type === "user") break
@@ -117,7 +124,7 @@ export function latestDiagram(messages: Message[]) {
       const source = part.text?.match(/^```mermaid[ \t]*\r?\n([^`]{1,6000})^```[ \t]*\r?$/im)?.[1].trim()
       if (source && /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|timeline|gitGraph)\b/.test(source)
         && !/(?:bearer\s+|(?:token|password|api[_-]?key|secret)["']?\s*[:=]|PRIVATE KEY|(?:sk-|ghp_|github_pat_)[\w-]{8,})/i.test(source)
-        && !/%%\{|^\s*(click|link|links)\b|<|:\/\//im.test(source)) return source
+        && !source.includes("<") && !risky(source)) return source
     }
   }
 }
