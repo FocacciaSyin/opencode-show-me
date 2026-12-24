@@ -9,6 +9,14 @@ import * as analysis from "./gui/analysis.ts"
 
 const plan = { kind:"flow", summary:"修正後重試", nodes:["驗證","修正","發佈"], decision:0,
   edges:[[0,1,"失敗"],[1,0,"重試"],[0,2,"通過"]], frames:[[0,"failed"],[1,"done"]] }
+test("概念示意逐條講解，不將假設的分支標成完成", () => {
+  const p = analysis.parsePlan(JSON.stringify({...plan,frames:[],explanations:["找出問題","確認修正","通過才能發佈"]}))
+  assert.deepEqual(analysis.lesson(p,2),{title:"概念示意｜驗證 → 發佈",detail:"通過才能發佈"})
+  const source = analysis.drawPlan(p,2)
+  assert.match(source,/linkStyle 2/)
+  assert.doesNotMatch(source,/linkStyle [01]/)
+  assert.match(analysis.drawPlan({...p,kind:"sequence"},1),/rect rgba.*\nN1->>N0/)
+})
 test("重試保留分支，未走過的路徑不標亮，拒絕越界", () => {
   const graph = analysis.drawPlan(analysis.parsePlan(JSON.stringify(plan)),1)
   assert.match(graph,/N0\{"驗證"\}/)
@@ -79,10 +87,10 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   let panel, action, now = 0, id = "a", reduced = false
   const services = {
     Layout: { OpenPanel() {} }, Sessions: { Routed: () => ({ id, providerId:"demo", modelId:"demo" }), Changed: { Connect(fn) { onChange = fn } } },
-    Server: { async RequestAsync(method, path) {
+    Server: { async RequestAsync(method, path, body) {
       if (method === "POST") {
         assert.equal(path,"/api/experimental/generate/text")
-        return {ok:true,json:{data:{text:JSON.stringify(plan)}}}
+        return {ok:true,json:{data:{text:body.prompt.includes("指定節點") ? "確認修正有效" : JSON.stringify(plan)}}}
       }
       assert.equal(method, "GET")
       assert.equal(path, "/api/session/a/message?order=desc&limit=30")
@@ -137,6 +145,11 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   render()[1].children[0].children[0].onPress()
   await request
   assert.match(render()[1].children[3].source,/重試/)
+  render()[1].children[6].children[0].onPress()
+  await request
+  assert.equal(render()[1].children[7],"驗證｜確認修正有效")
+  press("下一步")
+  assert.equal(render()[1].children[7],undefined)
   onChange({ id, busy: true })
   const old = request
   onChange({ id, busy: false })
