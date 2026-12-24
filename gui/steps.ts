@@ -5,10 +5,36 @@ export function parseSteps(code: string) {
     steps.every(s => s.length <= 60 && !/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(s)) ? steps : []
 }
 
-export function excerpt(text: string, limit = 80) {
+// 遮蔽常見金鑰，並把控制字元換成空白；保留原本的空白，縮排才不會跑掉。
+export function redact(text: string) {
   return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, "[遮蔽]")
     .replace(/(?:bearer\s+|(?:token|password|api[_-]?key|secret)["']?\s*[:=]\s*["']?)[^\s"',}]+|(?:sk-|ghp_|github_pat_)[\w-]{8,}/gi, "[遮蔽]")
-    .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, limit)
+    .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, " ")
+}
+
+export function excerpt(text: string, limit = 80) {
+  return redact(text).replace(/\s+/g, " ").trim().slice(0, limit)
+}
+
+// 把對話內容換成一小段識別值，用來判斷有沒有新訊息；存檔時就不必保留對話原文。
+export function digest(text: string) {
+  let a = 0xdeadbeef, b = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    a = Math.imul(a ^ code, 2654435761)
+    b = Math.imul(b ^ code, 1597334677)
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return [b >>> 0, a >>> 0, text.length].map(n => n.toString(36)).join("-")
+}
+
+// 把整理時間寫成「14:30」，不是今天整理的再加上日期。offset 是當地時間比 UTC 快幾秒。
+export function clock(time: number, now: number, offset: number) {
+  const at = new Date(time + offset * 1000), today = new Date(now + offset * 1000)
+  const two = (n: number) => String(n).padStart(2, "0")
+  const hour = `${two(at.getUTCHours())}:${two(at.getUTCMinutes())}`
+  return at.toISOString().slice(0, 10) === today.toISOString().slice(0, 10) ? hour : `${at.getUTCMonth() + 1}/${at.getUTCDate()} ${hour}`
 }
 
 // 把快捷鍵排成一行說明，相同的修飾鍵（如 Alt+Shift）只寫一次；沒有設定按鍵的動作不列。
@@ -91,6 +117,7 @@ export function latestDiagram(messages: Message[]) {
   }
 }
 
+// index 是正在講解的那一步；傳 -1 畫總覽，不標亮任何一步。
 export function chart(steps: string[], index: number) {
   const lines = ["flowchart TD"]
   for (let i = 0; i < steps.length; i++) {
@@ -98,6 +125,7 @@ export function chart(steps: string[], index: number) {
     const label = (text.slice(0, 22) + (text.length > 22 ? "…" : "")) || "訊息"
     lines.push(`${i ? `S${i-1} --> ` : ""}S${i}["${label}"]`)
   }
+  if (index < 0) return lines.join("\n")
   const failed = /^(失敗｜|回合失敗|助手回覆失敗)/.test(steps[index])
   lines.push(`style S${index} ${failed ? "fill:#672e35,stroke:#e79999,color:#fff1ee" : "fill:#20494e,stroke:#6dc4c1,color:#e2fffb"}`)
   if (index) lines.push(`linkStyle ${index-1} stroke:${failed ? "#c96c6c" : "#44aca7"},stroke-width:3px`)

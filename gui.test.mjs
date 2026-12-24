@@ -3,40 +3,74 @@ import assert from "node:assert/strict"
 import ts from "typescript"
 import { readFileSync } from "node:fs"
 import { diagram } from "./comparison/html.ts"
-import { activity, excerpt, parseSteps, chart, latestDiagram, keyHint } from "./gui/steps.ts"
-import { context } from "./gui/steps.ts"
+import * as steps from "./gui/steps.ts"
 import * as analysis from "./gui/analysis.ts"
 
-const flowPlan = { nodes:["驗證","修正","發佈"], decision:0,
+const { activity, parseSteps, chart, latestDiagram, keyHint, context, digest, clock } = steps
+const role = { kind:"role", title:"登入互動", nodes:["使用者","網站","資料庫"], edges:[[0,1,"送出帳密"],[1,2,"查詢帳號"],[1,0,"登入結果"]], frames:[] }
+const flow = { kind:"flow", nodes:["驗證","修正","發佈"], decision:0,
   edges:[[0,1,"失敗"],[1,0,"重試"],[0,2,"通過"]], frames:[[0,"failed"],[1,"done"]] }
-const rolePlan = { nodes:["使用者","網站","資料庫"], edges:[[0,1,"送出帳密"],[1,2,"查詢帳號"],[1,0,"登入結果"]], frames:[] }
-const plans = { summary:"修正後重試", role:rolePlan, flow:flowPlan }
+const plans = { summary:"修正後重試", views:[role, flow] }
+const parse = value => analysis.parsePlans(JSON.stringify(value))
+
 test("概念示意逐條講解，不將假設的分支標成完成", () => {
-  const { flow: p, role } = analysis.parsePlans(JSON.stringify({...plans,flow:{...flowPlan,frames:[],explanations:["找出問題","確認修正","通過才能發佈"]}}))
+  const [r, p] = parse({ ...plans, views: [role, { ...flow, frames: [], explanations: ["找出問題","確認修正","通過才能發佈"] }] }).views
   assert.deepEqual(analysis.lesson(p,2),{title:"概念示意｜驗證 → 發佈",detail:"通過才能發佈"})
   const source = analysis.drawPlan(p,2)
   assert.match(source,/linkStyle 2/)
   assert.doesNotMatch(source,/linkStyle [01]/)
-  assert.match(analysis.drawPlan(role,1),/^sequenceDiagram\nparticipant N0 as 使用者[\s\S]*rect rgba.*\nN1->>N2: 查詢帳號/)
+  assert.match(analysis.drawPlan(r,1),/^sequenceDiagram\nparticipant N0 as 使用者[\s\S]*rect rgba.*\nN1->>N2: 查詢帳號/)
+  assert.equal(analysis.stepsOf(r), 3)
 })
-test("重試保留分支，未走過的路徑不標亮，拒絕越界", () => {
-  const graph = analysis.drawPlan(analysis.parsePlans(JSON.stringify(plans)).flow,1)
+
+test("重試保留分支，未走過的路徑不標亮，總覽不標亮任何一步", () => {
+  const [, p] = parse(plans).views
+  const graph = analysis.drawPlan(p,1)
   assert.match(graph,/N0\{"驗證"\}/)
   assert.match(graph,/N1 -->\|重試\| N0/)
   assert.match(graph,/linkStyle 0 stroke:#d46767/)
   assert.doesNotMatch(graph,/linkStyle 2/)
-  // 一張圖格式不對時保留另一張，兩張都不對才算失敗。
-  const partial = analysis.parsePlans(JSON.stringify({...plans,flow:{...flowPlan,frames:[[3,"done"]]}}))
-  assert.equal(partial.flow,undefined)
-  assert.equal(partial.role.nodes.length,3)
-  assert.throws(()=>analysis.parsePlans(JSON.stringify({summary:"無",flow:{...flowPlan,frames:[[3,"done"]]}})))
+  assert.equal(analysis.stepsOf(p), 2)
+  assert.match(analysis.drawPlan(p),/linkStyle 0 stroke:#d46767,stroke-width:2px\nlinkStyle 1 stroke:#369b79,stroke-width:2px$/)
   assert.doesNotMatch(context([{type:"assistant",time:{completed:1},content:[{type:"reasoning",text:"內部"},{type:"text",text:"token=秘密"}]}]),/內部|秘密/)
 })
 
+test("最多留兩張不同種類的圖，格式不對的略過，全部不對才算失敗", () => {
+  const bad = { ...flow, frames: [[3,"done"]] }
+  assert.deepEqual(parse({ ...plans, views: [bad, role, role, flow, { kind:"steps", lines:["甲","乙"] }] }).views.map(v => v.kind), ["role", "flow"])
+  assert.throws(() => parse({ summary: "無", views: [bad] }))
+  assert.throws(() => parse({ summary: "", views: [role] }))
+  // 存檔讀回來會再檢查一次，結果要和第一次相同。
+  assert.deepEqual(parse(parse(plans)), parse(plans))
+})
+
+test("前後對照、檔案分工與判斷步驟保留縮排，遮蔽金鑰並限制行數", () => {
+  const view = (kind, lines) => parse({ summary: "說明", views: [{ kind, lines }] }).views[0]
+  assert.deepEqual(view("diff", ["不變", "+  新增 token=abc123", "-\t移除", "x".repeat(80)]).lines,
+    [" 不變", "+  新增 [遮蔽]", "-  移除", " " + "x".repeat(63)])
+  assert.deepEqual(view("tree", ["src/", "│   └── b.ts  # 畫面"]).lines, ["src/", "│   └── b.ts  # 畫面"])
+  assert.deepEqual(view("steps", ["如果沒有新訊息", "  顯示上次的圖"]).lines, ["如果沒有新訊息", "  顯示上次的圖"])
+  assert.equal(analysis.stepsOf(view("steps", ["甲", "乙"])), 1)
+  for (const lines of [["只有一行"], Array(15).fill("行"), ["", "  "], ["甲", 2]]) assert.throws(() => view("steps", lines))
+})
+
+test("識別值只隨內容改變，整理時間跨日加上日期，畫圖模型填錯時用目前模型", () => {
+  assert.equal(digest("對話一"), digest("對話一"))
+  assert.notEqual(digest("對話一"), digest("對話二"))
+  assert.doesNotMatch(digest("對話一"), /對話/)
+  assert.equal(clock(0, 3600e3, 8 * 3600), "08:00")
+  assert.equal(clock(0, 24 * 3600e3, 8 * 3600), "1/1 08:00")
+  assert.deepEqual(analysis.modelOf({ providerID:"p", id:"m", variant:"low" }, "a", "b"), { providerID:"p", id:"m", variant:"low" })
+  for (const bad of [undefined, false, "p/m", { providerID:"p" }, { providerID:"p", id:" " }, { providerID:"p", id:"m", variant:1 }])
+    assert.deepEqual(analysis.modelOf(bad, "a", "b"), { providerID:"a", id:"b" })
+  assert.equal(analysis.modelOf(undefined), undefined)
+})
+
 test("合併連續讀取，圖表標示播放位置，原圖不跨提問", () => {
-  const steps = activity([{type:"assistant",content:Array(6).fill({type:"tool",name:"read",state:{status:"completed"}})}])
-  assert.deepEqual(steps, ["完成｜讀取檔案 × 6"])
-  assert.match(chart(["提問｜分析", ...steps], 1), /linkStyle 0/)
+  const list = activity([{type:"assistant",content:Array(6).fill({type:"tool",name:"read",state:{status:"completed"}})}])
+  assert.deepEqual(list, ["完成｜讀取檔案 × 6"])
+  assert.match(chart(["提問｜分析", ...list], 1), /linkStyle 0/)
+  assert.equal(chart(["提問｜分析", ...list], -1), 'flowchart TD\nS0["分析"]\nS0 --> S1["完成｜讀取檔案 × 6"]')
   const source = "flowchart TD\nA --> B{成功？}\nB --> C"
   const message = { type:"assistant",time:{completed:1},content:[{type:"text",text:"```mermaid\n"+source+"\n```"}] }
   assert.equal(latestDiagram([message]), source)
@@ -44,7 +78,7 @@ test("合併連續讀取，圖表標示播放位置，原圖不跨提問", () =>
 })
 
 test("對話倒序轉時間軸，只保留可見內容、工具狀態與檔名", () => {
-  const steps = activity([
+  const list = activity([
     { type: "idle", outcome: "failed" },
     { type: "assistant", time: { completed: 1 }, content: [
       { type: "reasoning", text: "私密" },
@@ -55,7 +89,7 @@ test("對話倒序轉時間軸，只保留可見內容、工具狀態與檔名",
     ], snapshot: { files: ["私密/a.ts"] } },
     { type: "user", text: "token=私密" },
   ])
-  assert.deepEqual(steps, ["提問｜[遮蔽]", "完成｜套用修改", "失敗｜執行指令", "進行中｜讀取檔案",
+  assert.deepEqual(list, ["提問｜[遮蔽]", "完成｜套用修改", "失敗｜執行指令", "進行中｜讀取檔案",
     "助手｜驗證未通過", "變更 1 個檔案｜a.ts", "回合失敗"])
 })
 
@@ -77,7 +111,7 @@ test("模型輸出只作為文字", () => {
   assert.equal(html.match(/<script>/g).length, 1)
 })
 
-test("原生面板播放、暫停、換對話、減少動態和關閉時的計時器", async () => {
+test("原生面板：指定流程的播放與按鍵，最近對話的圖解、存檔沿用與更新時機", async () => {
   const code = ts.transpileModule(readFileSync("gui/init.ts", "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
@@ -85,45 +119,66 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   const node = (props, children) => ({ ...props, children })
   const modules = {
     "@opencode/plugin": { default: { defineWindow: fn => fn } },
-    "@opencode/ui": { default: { col: node, row: node, frame: node, markdown: node, canvas: node, text: s => s, button: node, virtualList: node } },
-    "./steps.ts": { parseSteps, activity, excerpt, chart, latestDiagram, context, keyHint },
+    "@opencode/ui": { default: { col: node, row: node, frame: node, markdown: node, canvas: node, code: node, collapsible: node,
+      text: s => s, button: node, virtualList: node } },
+    "./steps.ts": steps,
     "./analysis.ts": analysis,
   }
-  let onChange
   Function("require", "exports", "task", code)(id => modules[id], exports, {
     spawn(fn) { fn() },
+    defer(fn) { fn() },
     delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
   })
-  let panel, action, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, messages = [{ type: "user", text: "目前對話" }], answer = plans, posts = 0, gate, busy = false
-  const commands = new Map()
+  let panel, action, onChange, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, cache = {}, fired = 0
+  let messages = [{ type: "user", text: "目前對話" }], answer = plans, posts = 0, model, gate, busy = false
+  // disk 模擬 Desktop 幫外掛保存的資料，重開後還在；options 是使用者在 opencode.json 填的外掛設定。
+  const commands = new Map(), disk = new Map(), options = {}
   const services = {
     Layout: { OpenPanel() {}, PanelState: () => state },
-    Commands: { Keybind: name => name === unbound ? null : commands.get(name.split(".")[1]).bind }, Sessions: { Routed: () => ({ id, busy, providerId:"demo", modelId:"demo" }), Changed: { Connect(fn) { onChange = fn } } },
+    Commands: { Keybind: name => name === unbound ? null : commands.get(name.split(".")[1]).bind },
+    Sessions: { Routed: () => ({ id, busy, providerId:"demo", modelId:"demo" }), Changed: { Connect(fn) { onChange = fn } } },
+    Store: { SessionValue: (name, initial) => ({
+      Get: session => disk.has(session) ? disk.get(session) : initial,
+      Set: (session, value) => disk.set(session, structuredClone(value)),
+    }) },
     Server: { async RequestAsync(method, path, body) {
       if (method === "POST") {
-        posts++
-        await gate
-        if (!answer) return { ok: false }
         assert.equal(path,"/api/experimental/generate/text")
-        return {ok:true,json:{data:{text:body.prompt.includes("指定節點") ? "確認修正有效" : JSON.stringify(answer)}}}
+        if (body.prompt.includes("指定節點")) return { ok: true, json: { data: { text: "確認修正有效" } } }
+        posts++
+        model = body.model
+        await gate
+        return answer ? { ok: true, json: { data: { text: JSON.stringify(answer) } } } : { ok: false }
       }
       assert.equal(method, "GET")
       assert.equal(path, "/api/session/a/message?order=desc&limit=30")
       return { ok: true, json: { data: messages } }
     } },
-    App: { ReducedMotion: () => reduced }, System: { Now: () => now },
+    App: { ReducedMotion: () => reduced }, System: { Now: () => now, UtcOffset: () => 8 * 3600 },
   }
-  exports.default({
-    GetService: name => services[name],
-    CreateSignal: () => ({ Fire() {}, Version: () => 0 }),
-    AddCommand: c => commands.set(c.id, c), AddCodeBlockAction: a => action = a, AddPanel: p => panel = p,
-  })
+  // 啟動一次外掛；再呼叫一次就等於重開 Desktop：記憶體清空，只剩 disk 裡的存檔。
+  function boot() {
+    cache = {}
+    exports.default({
+      options,
+      GetService: name => services[name],
+      CreateSignal: () => ({ Fire() { fired++ }, Version: () => fired }),
+      AddCommand: c => commands.set(c.id, c), AddCodeBlockAction: a => action = a, AddPanel: p => panel = p,
+    })
+  }
+  boot()
   // 按鍵要和 README 的表格一致，游標在輸入框時也有效。
   assert.deepEqual([...commands.values()].filter(c => c.bind).map(c => [c.id, c.bind, c.editable]), [
     ["prev", "alt+shift+b", true], ["play", "alt+shift+p", true], ["next", "alt+shift+n", true],
     ["replay", "alt+shift+s", true], ["recent", "alt+shift+u", true],
   ])
-  const render = () => panel.render({ Memo: (_, version, fn) => { memo = version; return fn() }, Handler: fn => fn }, { sessionId: id, width: 300 }).children
+  // 和 Desktop 一樣，版本字串沒變就沿用上次的畫面；程式漏掉通知重畫時，這裡會拿到舊畫面。
+  const view = { Handler: fn => fn, Memo(_, version, build) {
+    if (cache.version !== version) cache = { version, tree: build() }
+    memo = version
+    return cache.tree
+  } }
+  const render = () => panel.render(view, { sessionId: id, width: 300 }).children
   const press = text => render()[2].children.find(b => b.text === text).onPress()
   function tick(ms) {
     now += ms
@@ -153,7 +208,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.equal(jobs.size, 0)
   commands.get("replay").run()
   assert.equal(render()[1].scrollToIndex, 0)
-  commands.get("prev").run()
+  assert.equal(commands.get("prev").run(), false)
   assert.equal(render()[1].scrollToIndex, 0)
   assert.equal(jobs.size, 1)
   press("暫停")
@@ -173,6 +228,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   // 說明只列目前能用的動作；不能執行時傳回 false，把按鍵留給輸入框。
   assert.equal(render()[3], "Alt+Shift ＋ B 上一步、S 重播、U 返回")
   assert.equal(commands.get("next").run(), false)
+  assert.equal(commands.get("play").run(), false)
   assert.equal(commands.get("prev").run(), true)
   press("下一步")
   press("上一步")
@@ -193,131 +249,174 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   panel.onClose({ sessionId: "a" })
   assert.equal(jobs.size, 0)
 
-  // 等所有已排入的非同步工作跑完。
+  // 以下是最近對話。畫面元件用內容找，不依賴排列位置。
   const settle = () => new Promise(done => setImmediate(done))
-  const tab = text => render()[1].children[0].children.find(b => b.text === text)
-  const source = () => render()[1].children[3].source
-  // 打開面板就自動分析；等待期間先顯示操作紀錄。
+  const walk = item => item && typeof item === "object" ? [item, ...(item.children ?? []).flatMap(walk)] : [item]
+  const all = () => walk({ children: render() })
+  const texts = () => all().filter(item => typeof item === "string")
+  const charts = () => all().filter(item => item?.source).map(item => item.source)
+  const tap = text => all().find(item => item?.onPress && item.text === text).onPress()
+  const place = () => render()[0].children.at(-1)
+  const more = () => all().find(item => item?.key === "more")
+  const key = name => commands.get(name).run()
+
+  // 打開面板就自動整理；等待期間先顯示操作紀錄。設定的模型填錯時用目前對話的模型。
   let release
   gate = new Promise(done => release = done)
+  options.summaryModel = { id: "少了供應商" }
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 1)
-  assert.deepEqual(render()[1].children[0].children.map(b => b.text), ["角色圖", "流程圖", "操作紀錄"])
-  assert.equal(render()[0].children[0], "操作紀錄")
-  assert.equal(render()[1].children[2], "提問｜目前對話")
-  assert.match(render()[1].children[1], /正在用目前模型整理/)
-  // 分析還沒完成就進指定流程再返回、連按重新整理，都只呼叫一次模型。
+  assert.deepEqual(model, { providerID: "demo", id: "demo" })
+  assert.ok(texts().includes("正在整理圖解…"))
+  assert.deepEqual(charts(), ['```mermaid\nflowchart TD\nS0["目前對話"]\n```'])
+  assert.equal(more(), undefined)
+  // 整理到一半進指定流程再返回、連按重新整理，都只呼叫一次模型。
   action.run({ sessionId: id, code: "開始\n完成" })
-  const back = render()[0].children[0]
-  assert.equal(back.text, "← 返回最近對話")
-  back.onPress()
-  commands.get("recent").run()
-  commands.get("recent").run()
+  tap("← 返回最近對話")
+  key("recent")
+  key("recent")
   await settle()
   release()
   await settle()
   assert.equal(posts, 1)
-  // 預設顯示角色圖，流程圖用同一次結果。
-  assert.equal(render()[0].children[0], "角色圖")
-  assert.match(source(), /sequenceDiagram\nparticipant N0 as 使用者/)
-  assert.equal(render()[0].children[2], "1 / 3")
-  tab("流程圖").onPress()
-  assert.match(source(), /flowchart TD[\s\S]*重試/)
-  render()[1].children[6].children[0].onPress()
+  // 兩張圖一起顯示：總覽不標亮、不自動播放，並標出結論與整理時間。
+  assert.equal(jobs.size, 0)
+  assert.equal(place(), "總覽")
+  assert.ok(texts().includes("修正後重試"))
+  assert.ok(texts().some(text => /^整理於 \d\d:\d\d$/.test(text)))
+  assert.deepEqual(texts().filter(text => /^(角色圖|流程圖)/.test(text)), ["角色圖｜登入互動", "流程圖"])
+  assert.equal(charts().length, 2)
+  assert.match(charts()[0], /sequenceDiagram\nparticipant N0 as 使用者/)
+  assert.doesNotMatch(charts()[0], /rect/)
+  assert.match(charts()[1], /flowchart TD[\s\S]*linkStyle 0 stroke:#d46767,stroke-width:2px\nlinkStyle 1/)
+  assert.doesNotMatch(charts()[1], /^style N/m)
+  assert.equal(render()[3], "Alt+Shift ＋ P 播放、N 下一步、S 重播、U 重新整理")
+  // 逐步看：從角色圖一路走到流程圖，說明只出現在正在講的那張。
+  assert.equal(key("prev"), false)
+  key("next")
+  assert.equal(place(), "1 / 5")
+  assert.match(charts()[0], /rect rgba.*\nN0->>N1: 送出帳密/)
+  assert.ok(texts().includes("概念示意｜使用者 → 網站"))
+  key("next")
+  key("next")
+  key("next")
+  assert.equal(place(), "4 / 5")
+  assert.doesNotMatch(charts()[0], /rect/)
+  assert.match(charts()[1], /linkStyle 0 stroke:#d46767,stroke-width:4px/)
+  assert.doesNotMatch(charts()[1], /linkStyle 1/)
+  assert.ok(texts().includes("失敗｜驗證 → 修正"))
+  assert.ok(!texts().includes("概念示意｜使用者 → 網站"))
+  // 追問正在講的那張圖的節點；換步後清掉解說。
+  tap("驗證")
   await settle()
-  assert.equal(render()[1].children[7], "驗證｜確認修正有效")
-  // 流程圖有兩格，對話只有一個步驟；快捷鍵要依圖解的格數停在最後一格。
-  commands.get("next").run()
-  assert.equal(render()[1].children[7], undefined)
-  assert.equal(render()[0].children[2], "2 / 2")
-  commands.get("next").run()
-  assert.equal(render()[0].children[2], "2 / 2")
-  // 停在操作紀錄時離開再返回，留在操作紀錄，角色圖與流程圖的結果也還在。
-  tab("操作紀錄").onPress()
-  let sent = posts
-  action.run({ sessionId: id, code: "開始\n完成" })
-  action.run({ sessionId: id, code: "其他\n完成" })
-  commands.get("recent").run()
-  await settle()
-  assert.equal(render()[0].children[0], "操作紀錄")
-  tab("流程圖").onPress()
-  assert.match(source(), /重試/)
-  // 關閉再打開，對話沒變就沿用結果。
+  assert.ok(texts().includes("驗證｜確認修正有效"))
+  key("next")
+  assert.ok(!texts().includes("驗證｜確認修正有效"))
+  assert.equal(place(), "5 / 5")
+  assert.equal(key("next"), false)
+  assert.equal(render()[3], "Alt+Shift ＋ B 上一步、S 重播、U 重新整理")
+  // 播放每五秒前進一步；上一步可以退回總覽。
+  key("replay")
+  assert.equal(place(), "1 / 5")
+  tick(5000)
+  assert.equal(place(), "2 / 5")
+  key("play")
+  assert.equal(jobs.size, 0)
+  key("prev")
+  key("prev")
+  assert.equal(place(), "總覽")
+  key("play")
+  assert.equal(place(), "1 / 5")
+  key("play")
+  key("prev")
+  // 操作紀錄收在「更多」，展開才畫。
+  assert.equal(more().open, false)
+  assert.equal(more().title, "更多：操作紀錄")
+  more().onToggle()
+  assert.equal(more().open, true)
+  assert.equal(charts()[2], '```mermaid\nflowchart TD\nS0["目前對話"]\n```')
+  more().onToggle()
+  assert.equal(charts().length, 2)
+  // 沒有新訊息就沿用：關閉再打開、重新整理、重開 Desktop 都不再呼叫模型；存檔不含對話原文。
   panel.onClose({ sessionId: id })
   panel.onFocus({ sessionId: id })
   await settle()
-  assert.equal(render()[0].children[0], "流程圖")
-  assert.equal(posts, sent)
-  // 更新期間把舊角色圖按到最後一格，新結果卻沒有角色圖時，改從操作紀錄第一步顯示。
-  tab("角色圖").onPress()
-  gate = new Promise(done => release = done)
-  answer = { summary: "只有流程", flow: flowPlan }
-  messages = [{ type: "user", text: "換個主題" }]
-  commands.get("recent").run()
+  key("recent")
   await settle()
-  commands.get("next").run()
-  commands.get("next").run()
-  assert.equal(render()[0].children[2], "3 / 3")
-  release()
-  await settle()
-  assert.equal(posts, ++sent)
-  assert.equal(render()[0].children[0], "操作紀錄")
-  assert.equal(render()[1].children[2], "提問｜換個主題")
-  tab("流程圖").onPress()
-  // 分析失敗時保留上一份圖；重新取得焦點不重試，按重新整理才重試。
-  answer = undefined
-  messages = [{ type: "user", text: "新的對話" }]
-  commands.get("recent").run()
-  await settle()
-  assert.equal(posts, sent + 1)
-  assert.match(render()[1].children[1], /整理失敗/)
-  assert.match(source(), /重試/)
+  boot()
   panel.onFocus({ sessionId: id })
   await settle()
-  assert.equal(posts, sent + 1)
-  // 只有一步的圖解沒有播放按鈕，按重播不會清掉節點解說；模型沒給的角色圖不能選。
-  answer = { summary: "一步", flow: { ...flowPlan, frames: [[0, "failed"]] } }
-  commands.get("recent").run()
+  assert.equal(posts, 1)
+  assert.ok(texts().includes("修正後重試"))
+  assert.equal(charts().length, 2)
+  assert.doesNotMatch(JSON.stringify([...disk]), /目前對話/)
+  // 有新訊息：先顯示舊圖，整理好再換成新的。更新期間停在舊圖最後一步，新圖步數較少也回到總覽。
+  gate = new Promise(done => release = done)
+  answer = { summary: "改成存檔", views: [{ kind:"diff", title:"何時重新整理", lines:[" 打開面板", "-  每次都重新整理", "+  沒有新訊息就沿用"] }] }
+  messages = [{ type: "user", text: "換個主題" }]
+  key("recent")
   await settle()
-  assert.equal(posts, sent + 2)
-  assert.equal(tab("角色圖").disabled, true)
-  assert.equal(render()[0].children[2], "1 / 1")
-  assert.equal(render()[2], false)
-  render()[1].children[6].children[0].onPress()
+  assert.equal(posts, 2)
+  assert.ok(texts().includes("修正後重試"))
+  assert.ok(texts().some(text => text.startsWith("有新訊息，正在更新圖解…")))
+  for (let i = 0; i < 5; i++) key("next")
+  assert.equal(place(), "5 / 5")
+  release()
   await settle()
-  assert.equal(commands.get("replay").run(), false)
-  assert.equal(render()[1].children[7], "驗證｜確認修正有效")
-  // 原圖沒有播放按鈕，按快捷鍵不會啟動計時器或換步；重新整理仍可用。
-  messages = [{ type: "assistant", time: { completed: 1 }, content: [{ type: "text", text: "```mermaid\nflowchart TD\nA --> B\n```" },
-    { type: "tool", name: "read", state: { status: "completed" } }] }]
-  commands.get("recent").run()
+  assert.equal(place(), "總覽")
+  assert.ok(texts().includes("改成存檔"))
+  assert.ok(texts().includes("前後對照｜何時重新整理"))
+  assert.equal(all().find(item => item?.content).content, " 打開面板\n-  每次都重新整理\n+  沒有新訊息就沿用")
+  assert.equal(charts().length, 0)
+  // 整理失敗時保留舊圖；重新取得焦點不重試，按重新整理才重試，並改用設定指定的模型。
+  answer = undefined
+  messages = [{ type: "user", text: "新的對話" }]
+  key("recent")
   await settle()
-  tab("原圖").onPress()
-  assert.equal(source(), "```mermaid\nflowchart TD\nA --> B\n```")
-  assert.equal(render()[2], false)
-  assert.equal(render()[3], "Alt+Shift ＋ U 重新整理")
-  for (const name of ["next", "play", "replay", "prev"]) assert.equal(commands.get(name).run(), false)
-  assert.equal(jobs.size, 0)
-  tab("操作紀錄").onPress()
-  assert.equal(render()[0].children[2], "1 / 2")
-  // 回合進行中不分析；結束時面板沒顯示也不分析，顯示後才更新。
-  const idle = posts
+  assert.equal(posts, 3)
+  assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
+  assert.ok(texts().includes("改成存檔"))
+  panel.onFocus({ sessionId: id })
+  await settle()
+  assert.equal(posts, 3)
+  options.summaryModel = { providerID: "claude-agent", id: "sonnet" }
+  answer = plans
+  key("recent")
+  await settle()
+  assert.equal(posts, 4)
+  assert.deepEqual(model, { providerID: "claude-agent", id: "sonnet" })
+  assert.ok(texts().includes("修正後重試"))
+  // 回合進行中不整理；結束時面板沒顯示也不整理，再顯示時補上。
   busy = true
   messages = [{ type: "user", text: "再一個對話" }]
-  commands.get("recent").run()
+  key("recent")
   await settle()
-  assert.match(render()[1].children[1], /回合完成後更新/)
+  assert.equal(posts, 4)
+  assert.ok(texts().some(text => text.startsWith("回合結束後更新圖解。")))
   busy = false
   state = "listed"
   onChange({ id, busy })
+  render()
   await settle()
-  assert.equal(posts, idle)
+  assert.equal(posts, 4)
   state = "visible"
+  render()
+  await settle()
+  assert.equal(posts, 5)
+  // 面板顯示時，回合一結束就更新。
+  busy = true
+  onChange({ id, busy })
+  messages = [{ type: "assistant", time: { completed: 1 }, content: [{ type: "text", text: "```mermaid\nflowchart TD\nA --> B\n```" }] }]
+  busy = false
   onChange({ id, busy })
   await settle()
-  assert.equal(posts, idle + 1)
+  assert.equal(posts, 6)
+  // 助手回覆附的圖收在「更多」的原圖。
+  assert.equal(more().title, "更多：原圖、操作紀錄")
+  more().onToggle()
+  assert.ok(charts().includes("```mermaid\nflowchart TD\nA --> B\n```"))
   panel.onClose({ sessionId: id })
   assert.equal(render()[1].text, "讀取最近對話")
-  assert.equal(render()[3], "Alt+Shift ＋ U 讀取")
+  assert.equal(render()[2], "Alt+Shift ＋ U 讀取")
 })
