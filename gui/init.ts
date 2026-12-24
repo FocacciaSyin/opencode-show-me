@@ -1,17 +1,25 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import { activity, context, excerpt, parseSteps, chart, latestDiagram, keyHint } from "./steps.ts"
-import { instruction, parsePlan, drawPlan, lesson, type Plan } from "./analysis.ts"
+import { instruction, parsePlans, drawPlan, lesson, type Plans } from "./analysis.ts"
 
 const example = "收到使用者的問題\n整理摘要與步驟\n繪製流程圖\n在側邊面板播放"
-type Flow = { steps: string[]; index: number; elapsed: number; timer?: TaskHandle; recent?: boolean; notice?: string; busy?: boolean; source?: string; mode?: "原圖" | "流程" | "時序" | "AI 圖解"
-  plan?: Plan; auto?: boolean; input?: string; status?: string; loading?: boolean
-  question?: { node: number; answer?: string }
-  // 進入指定流程前的最近對話畫面，返回時用來保留 AI 圖解。
-  back?: Flow }
+type Mode = "角色圖" | "流程圖" | "原圖" | "操作紀錄"
+// 一份對話內容的模型分析。更新期間 plans 先沿用上一份，畫面不會閃回操作紀錄。
+type Study = { input: string; state: "loading" | "done" | "failed"; plans?: Plans }
+type Flow = { steps: string[]; index: number; elapsed: number; timer?: TaskHandle; recent?: boolean; notice?: string; busy?: boolean
+  source?: string; mode?: Mode; input?: string; status?: string; study?: Study
+  question?: { node: number; answer?: string } }
+
+// 角色圖與流程圖來自模型；還沒有結果時傳回 undefined，畫面改用操作紀錄。
+function planOf(flow: Flow) {
+  if (flow.mode === "角色圖") return flow.study?.plans?.role
+  if (flow.mode === "流程圖") return flow.study?.plans?.flow
+}
 
 function lengthOf(flow: Flow) {
-  return flow.mode === "AI 圖解" && flow.plan ? flow.plan.frames.length || flow.plan.edges.length : flow.steps.length
+  const plan = planOf(flow)
+  return plan ? plan.frames.length || plan.edges.length : flow.steps.length
 }
 
 // B、N、P、S、U 取自 back、next、play、start、update；避開 Desktop 已使用的 Alt+Shift+K、R、W。
@@ -34,6 +42,9 @@ export default plugin.defineWindow(ctx => {
   const commands = ctx.GetService("Commands")
   const changed = ctx.CreateSignal()
   const flows = new Map<string, Flow>()
+  // 依對話保留分析結果與選過的圖，切換、返回或重開面板時不必重新呼叫模型。
+  const studies = new Map<string, Study>()
+  const modes = new Map<string, Mode>()
 
   function stop(flow: Flow) {
     flow.timer?.cancel()
@@ -47,7 +58,7 @@ export default plugin.defineWindow(ctx => {
     flow.index = index
     if (running && index < lengthOf(flow) - 1) {
       const start = system.Now() - flow.elapsed
-      const duration = flow.mode === "AI 圖解" ? 5000 : 2000
+      const duration = planOf(flow) ? 5000 : 2000
       function tick() {
         flow.timer = undefined
         if (sessions.Routed()?.id === id) {
@@ -64,49 +75,48 @@ export default plugin.defineWindow(ctx => {
   function open(id: string, code: string) {
     const previous = flows.get(id)
     if (previous) stop(previous)
-    const flow: Flow = { steps: parseSteps(code), index: 0, elapsed: 0, back: previous?.recent ? previous : previous?.back }
+    const flow: Flow = { steps: parseSteps(code), index: 0, elapsed: 0 }
     flows.set(id, flow)
     layout.OpenPanel("flow")
     play(id, flow, !app.ReducedMotion())
   }
 
-  async function analyze(id: string, flow: Flow) {
+  // 同一份對話只分析一次：進行中或已完成就沿用，失敗時由使用者按重新整理才重試。
+  async function analyze(id: string, flow: Flow, retry: boolean) {
     const session = sessions.Routed()
-    if (session?.id !== id || flow.loading || flows.get(id) !== flow) return
-    flow.auto = true
+    if (session?.id !== id || flows.get(id) !== flow) return
+    const old = studies.get(id)
+    flow.study = old
+    if (old && old.input === flow.input && (old.state !== "failed" || !retry)) return
     if (session.busy || !flow.input || !session.providerId || !session.modelId) {
-      flow.busy = session.busy
-      flow.status = session.busy ? "回合完成後分析" : "缺少對話或模型，請重新整理。"
-      changed.Fire()
+      flow.status = session.busy ? "回合完成後更新角色圖與流程圖。" : "缺少對話或模型，請重新整理。"
       return
     }
-    flow.loading = true
-    flow.status = "分析任務關係中…"
-    changed.Fire()
+    const study: Study = { input: flow.input, state: "loading", plans: old?.plans }
+    studies.set(id, study)
+    flow.study = study
     try {
       const result = await server.RequestAsync("POST", "/api/experimental/generate/text", {
         model: { providerID: session.providerId, id: session.modelId }, prompt: instruction + flow.input,
-      }, { server: session.serverId, directory: session.directory, timeout: 60 })
-      if (flows.get(id) !== flow || !flow.auto) return
+      }, { server: session.serverId, directory: session.directory, timeout: 120 })
       if (!result.ok) throw Error()
-      flow.plan = parsePlan(result.json?.data?.text)
-      flow.mode = "AI 圖解"
-      flow.status = undefined
-      flow.elapsed = 0
-      play(id, flow, !app.ReducedMotion(), 0)
+      study.plans = parsePlans(result.json?.data?.text)
+      study.state = "done"
     } catch {
-      flow.status = "分析失敗，已保留本機圖解。可再按 AI 圖解。"
-      flow.auto = false
-    } finally {
-      flow.loading = false
-      changed.Fire()
+      study.state = "failed"
     }
+    // 等待期間可能重新整理過，改用目前畫面上的那一份。
+    const current = flows.get(id)
+    if (current?.study === study && study.state === "done" && planOf(current)) {
+      current.elapsed = 0
+      play(id, current, !app.ReducedMotion(), 0)
+    } else changed.Fire()
   }
 
   async function explain(id: string, flow: Flow, node: number) {
     const session = sessions.Routed()
-    const plan = flow.plan
-    if (!plan || session?.id !== id || flows.get(id) !== flow || flow.mode !== "AI 圖解") return
+    const plan = planOf(flow)
+    if (!plan || session?.id !== id || flows.get(id) !== flow) return
     stop(flow)
     const question: NonNullable<Flow["question"]> = { node }
     flow.question = question
@@ -127,12 +137,11 @@ export default plugin.defineWindow(ctx => {
     if (flows.get(id) === flow && flow.question === question) changed.Fire()
   }
 
-  function recent(id: string) {
+  function recent(id: string, retry = false) {
     const session = sessions.Routed()
     if (!session || session.id !== id) return
-    const current = flows.get(id)
-    if (current) stop(current)
-    const old = current?.back ?? current
+    const old = flows.get(id)
+    if (old) stop(old)
     const flow: Flow = { steps: [], index: 0, elapsed: 0, recent: true, busy: session.busy, notice: "讀取最近對話中…" }
     flows.set(id, flow)
     changed.Fire()
@@ -149,38 +158,43 @@ export default plugin.defineWindow(ctx => {
         flow.steps = timeline.Turns(id).filter(t => t.text?.trim()).slice(-8).map(t => `${t.role === "user" ? "提問" : "助手"}｜${excerpt(t.text)}`)
         flow.notice = "無法讀取操作，請重新整理。"
       }
-      flow.mode = flow.source ? "原圖" : old?.mode === "流程" ? "流程" : "時序"
       if (flows.get(id) !== flow) return
-      play(id, flow, !flow.source && !app.ReducedMotion())
-      if (old?.auto && flow.steps.length) {
-        if (old.input === flow.input && old.plan) {
-          flow.plan = old.plan
-          flow.auto = true
-          flow.mode = "AI 圖解"
-          play(id, flow, !app.ReducedMotion(), 0)
-        } else await analyze(id, flow)
-      }
+      const mode = modes.get(id) ?? "角色圖"
+      flow.mode = mode === "原圖" && !flow.source ? "角色圖" : mode
+      const pending = analyze(id, flow, retry)
+      play(id, flow, flow.mode !== "原圖" && !app.ReducedMotion())
+      await pending
     })
   }
 
-  // 按鈕與快捷鍵共用同一套動作，無法執行時不做任何事。
+  // 按鈕與快捷鍵共用同一套動作。無法執行時傳回 false，讓按鍵留給輸入框。
   function act(id: string, action: Action) {
-    if (action === "recent") return recent(id)
     const flow = flows.get(id)
+    if (action === "recent") {
+      recent(id, flow?.recent)
+      return true
+    }
     // 原圖和只有一步的圖解沒有播放按鈕，快捷鍵也不動作。
-    if (!flow?.steps.length || flow.mode === "原圖" || lengthOf(flow) < 2) return
+    if (!flow?.steps.length || flow.mode === "原圖" || lengthOf(flow) < 2) return false
     const last = flow.index >= lengthOf(flow) - 1
-    if (action === "prev" && flow.index > 0) play(id, flow, false, flow.index - 1)
-    if (action === "next" && !last) play(id, flow, false, flow.index + 1)
-    if (action === "play" && !last) play(id, flow, !flow.timer)
-    if (action === "replay") { flow.elapsed = 0; play(id, flow, true, 0) }
+    if (action === "replay") {
+      flow.elapsed = 0
+      play(id, flow, true, 0)
+      return true
+    }
+    if (action === "prev" ? flow.index === 0 : last) return false
+    if (action === "play") play(id, flow, !flow.timer)
+    else play(id, flow, false, flow.index + (action === "next" ? 1 : -1))
+    return true
   }
 
   sessions.Changed.Connect(session => {
     const flow = flows.get(session.id)
     if (!flow?.recent || sessions.Routed()?.id !== session.id) return
-    if (flow.busy && !session.busy) recent(session.id)
-    else flow.busy = session.busy
+    if (flow.busy && !session.busy) {
+      // 面板沒顯示時先不更新，避免在背景呼叫模型；busy 保持原值，等下次顯示時再處理。
+      if (layout.PanelState("flow") === "visible") recent(session.id)
+    } else flow.busy = session.busy
   })
 
   ctx.AddCodeBlockAction({
@@ -199,13 +213,13 @@ export default plugin.defineWindow(ctx => {
     enabled: () => layout.PanelState("flow") === "visible",
     run: () => {
       const session = sessions.Routed()
-      if (session) act(session.id, id)
+      return !!session && act(session.id, id)
     },
   })
   ctx.AddPanel({
     id: "flow", title: "Show Me", width: 400,
     onFocus({ sessionId }) {
-      if (!flows.get(sessionId)?.loading && (!flows.has(sessionId) || flows.get(sessionId)?.recent)) recent(sessionId)
+      if (!flows.has(sessionId) || flows.get(sessionId)?.recent) recent(sessionId)
     },
     onClose({ sessionId }) {
       const flow = flows.get(sessionId)
@@ -222,45 +236,47 @@ export default plugin.defineWindow(ctx => {
         const control = (text: string, action: Action, disabled = false) =>
           ui.button({ text, disabled, onPress: view.Handler(() => act(id, action)) })
         // 按鍵集中在底部一行小字，避免把按鈕擠到換行；只列目前能用的動作。
-        const hint = (labels: string[]) =>
-          ui.text(keyHint(labels.map((label, i) => [binds[i + binds.length - labels.length], label])),
+        const hint = (items: [Action, string][]) =>
+          ui.text(keyHint(items.map(([action, label]) => [binds[shortcuts.findIndex(s => s.id === action)], label])),
             { wrap: true, size: 12, color: "text-weak" })
         if (!flow?.steps.length) return ui.col({ pad: 16, gap: 12 }, [
           ui.text(flow?.notice ?? (flow ? "請提供 2 至 8 個步驟，每步一行，最多 60 字。" :
             "從目前對話整理最近的提問、操作與結果。"), { wrap: true }),
           control("讀取最近對話", "recent"),
           ui.button({ text: "播放範例", onPress: view.Handler(() => open(id, example)) }),
-          hint(["讀取"]),
+          hint([["recent", "讀取"]]),
         ])
         const { steps, index, elapsed, timer } = flow
         const count = lengthOf(flow)
         const last = index === count - 1
-        const plan = flow.mode === "AI 圖解" ? flow.plan : undefined
+        const original = flow.mode === "原圖"
+        const playable = !original && count > 1
+        const plan = planOf(flow)
+        const study = flow.study
+        const status = study?.state === "loading" ? "正在用目前模型整理角色圖與流程圖…" :
+          study?.state === "failed" ? "角色圖與流程圖整理失敗，按重新整理可再試一次。" : flow.status
         const step = plan && lesson(plan, index)
         const question = flow.question
         const button = (text: string, run: () => void, disabled = false) =>
           ui.button({ text, disabled, onPress: view.Handler(run) })
-        const original = flow.mode === "原圖"
         return ui.col({ w: "full", h: "full", pad: 12, gap: 12 }, [
           ui.row({ w: "full", align: "center", justify: "between", wrap: true, gap: 6 }, [
             !flow.recent && control("← 返回最近對話", "recent"),
-            ui.text(plan ? "逐步圖解" : flow.recent ? "最近行為" : "流程圖解", { weight: "semibold", size: 16 }),
+            ui.text(!flow.recent ? "流程圖解" : plan || original ? flow.mode! : "操作紀錄", { weight: "semibold", size: 16 }),
             flow.recent && control("重新整理", "recent"),
             !original && count > 0 && ui.text(`${index + 1} / ${count}`, { color: "text-weak" }),
           ].filter(Boolean)),
           flow.recent ? ui.col({ w: "full", grow: 1, scrollY: true, gap: 12 }, [
-            ui.row({ gap: 6, wrap: true }, (["AI 圖解", "原圖", "流程", "時序"] as const).filter(m => m !== "原圖" || flow.source)
+            ui.row({ gap: 6, wrap: true }, (["角色圖", "流程圖", "原圖", "操作紀錄"] as const).filter(m => m !== "原圖" || flow.source)
               .map(mode => button(mode, () => {
-                if (mode === "AI 圖解" && !flow.plan) return task.spawn(() => analyze(id, flow))
-                flow.auto = mode === "AI 圖解"
-                flow.status = undefined
+                modes.set(id, mode)
                 flow.mode = mode
                 flow.elapsed = 0
                 play(id, flow, mode !== "原圖" && !reduced, 0)
-              }, mode === flow.mode || (mode === "AI 圖解" && !!flow.loading)))),
-            ui.text(flow.status ?? (plan ? plan.summary : "AI 圖解會將近期對話送至目前模型，並隨回合更新，可能計費。"), { wrap: true, size: 12 }),
+              }, mode === flow.mode || (!!study?.plans && ((mode === "角色圖" && !study.plans.role) || (mode === "流程圖" && !study.plans.flow)))))),
+            ui.text(status ?? study?.plans?.summary ?? "", { wrap: true, size: 12 }),
             !original && ui.text(step?.title ?? steps[index].replace(/[*`]/g, ""), { wrap: true, weight: "semibold" }),
-            ui.markdown({ w: "full", source: "```mermaid\n" + (plan ? drawPlan(plan, index) : original ? flow.source : chart(steps, flow.mode === "時序", index)) + "\n```" }),
+            ui.markdown({ w: "full", source: "```mermaid\n" + (plan ? drawPlan(plan, index) : original ? flow.source : chart(steps, index)) + "\n```" }),
             step?.detail && ui.text(step.detail, { wrap: true }),
             plan && ui.text("追問節點（會呼叫模型）", { color: "text-weak", size: 12 }),
             plan && ui.row({ gap: 6, wrap: true }, plan.nodes.map((name, i) =>
@@ -288,13 +304,19 @@ export default plugin.defineWindow(ctx => {
               ])
             },
           }),
-          !original && count > 1 && ui.row({ gap: 6, wrap: true }, [
+          playable && ui.row({ gap: 6, wrap: true }, [
             control("上一步", "prev", index === 0),
             control(last ? "已完成" : timer ? "暫停" : index || elapsed ? "繼續" : "播放", "play", last),
             control("下一步", "next", last),
             control("重播", "replay"),
           ]),
-          hint([...(!original && count > 1 ? ["上一步", "播放", "下一步", "重播"] : []), flow.recent ? "重新整理" : "返回"]),
+          hint(([
+            ["prev", "上一步", playable && index > 0],
+            ["play", timer ? "暫停" : "播放", playable && !last],
+            ["next", "下一步", playable && !last],
+            ["replay", "重播", playable],
+            ["recent", flow.recent ? "重新整理" : "返回", true],
+          ] as [Action, string, boolean][]).filter(item => item[2]).map(([action, label]) => [action, label])),
         ])
       })
     },

@@ -91,28 +91,15 @@ export function latestDiagram(messages: Message[]) {
   }
 }
 
-export function chart(steps: string[], sequence: boolean, index: number) {
-  const lines = sequence ? ["sequenceDiagram", "participant U as 使用者", "participant A as 助手"] : ["flowchart TD"]
-  if (sequence && steps.some(s => !/^(提問|助手)｜/.test(s))) lines.push("participant T as 工具")
+export function chart(steps: string[], index: number) {
+  const lines = ["flowchart TD"]
   for (let i = 0; i < steps.length; i++) {
-    const step = steps[i]
-    const text = step.replace(/^(提問|助手)｜/, "").replace(/[`*#<>{}\[\]";:%|\\]/g, " ").replace(/\s+/g, " ").trim()
-    const limit = sequence ? 13 : 22
-    const label = (text.slice(0, limit) + (text.length > limit ? "…" : "")) || "訊息"
-    if (sequence) {
-      const arrow = step.startsWith("提問｜") ? "U->>A" : step.startsWith("助手｜") ? "A-->>U" :
-        step.startsWith("進行中｜") ? "A->>T" : /^(回合|助手回覆)/.test(step) ? "Note over A" : "T-->>A"
-      if (i === index) lines.push("rect rgba(64, 168, 162, 0.22)")
-      lines.push(`${arrow}: ${label}`)
-      if (i === index) lines.push("end")
-    } else {
-      lines.push(`${i ? `S${i-1} --> ` : ""}S${i}["${label}"]`)
-    }
+    const text = steps[i].replace(/^(提問|助手)｜/, "").replace(/[`*#<>{}\[\]";:%|\\]/g, " ").replace(/\s+/g, " ").trim()
+    const label = (text.slice(0, 22) + (text.length > 22 ? "…" : "")) || "訊息"
+    lines.push(`${i ? `S${i-1} --> ` : ""}S${i}["${label}"]`)
   }
-  if (!sequence) {
-    const failed = /^(失敗｜|回合失敗|助手回覆失敗)/.test(steps[index])
-    lines.push(`style S${index} ${failed ? "fill:#672e35,stroke:#e79999,color:#fff1ee" : "fill:#20494e,stroke:#6dc4c1,color:#e2fffb"}`)
-    if (index) lines.push(`linkStyle ${index-1} stroke:${failed ? "#c96c6c" : "#44aca7"},stroke-width:3px`)
-  }
+  const failed = /^(失敗｜|回合失敗|助手回覆失敗)/.test(steps[index])
+  lines.push(`style S${index} ${failed ? "fill:#672e35,stroke:#e79999,color:#fff1ee" : "fill:#20494e,stroke:#6dc4c1,color:#e2fffb"}`)
+  if (index) lines.push(`linkStyle ${index-1} stroke:${failed ? "#c96c6c" : "#44aca7"},stroke-width:3px`)
   return lines.join("\n")
 }
