@@ -5,13 +5,13 @@ export function parseSteps(code: string) {
     steps.every(s => s.length <= 60 && !/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(s)) ? steps : []
 }
 
-// 遮蔽常見金鑰，並把控制字元換成空白；保留換行與原本的空白，段落和縮排才不會跑掉。
+// 遮蔽常見金鑰，並把控制字元換成空白；保留換行、Tab 與原本的空白，段落和縮排才不會跑掉。
 // 涵蓋私鑰、網址裡的密碼、「名稱=值」寫法的密碼與權杖、常見服務的金鑰開頭，以及 JWT（三段用句點相連的登入憑證）。
 export function redact(text: string) {
   return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, "[遮蔽]")
     .replace(/(:\/\/[^\s:\/@]*:)[^\s@\/]+@/g, "$1[遮蔽]@")
     .replace(/(?:bearer\s+|(?:token|password|passwd|pwd|api[_-]?key|secret(?:[_-]?(?:access[_-]?)?key)?|authorization)["']?\s*[:=]\s*["']?(?:(?:basic|bearer)\s+)?)[^\s"',}]+|\b(?:sk-|ghp_|github_pat_)[\w-]{8,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+/gi, "[遮蔽]")
-    .replace(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u202a-\u202e\u2066-\u2069]/g, " ")
 }
 
 // 交給模型的訊息內容：保留換行與程式碼區塊，模型才看得出原本的結構；太長的只留開頭。
@@ -64,14 +64,21 @@ export type Message = {
   snapshot?: { files?: string[] }
 }
 
+// 交給模型的對話，最多 16,000 字元。太長時留最新的內容；最後一則提問一定保留，模型才知道要回答什麼。
 export function context(messages: Message[]) {
-  return messages.slice(0, 100).reverse().flatMap(m => {
+  const limit = 16000
+  const lines = messages.slice(0, 100).reverse().flatMap(m => {
     if (m.type === "user") return ["提問：" + body(m.text ?? "", 2000)]
     if (m.type !== "assistant" || !m.time?.completed) return []
     return (m.content ?? []).flatMap(c => c.type === "text" && c.text ?
       ["助手：" + body(c.text, 4000)] : c.type === "tool" && c.name ?
         [`工具：${excerpt(c.name)} ${c.state?.status}`] : [])
-  }).join("\n").slice(-16000)
+  })
+  const text = lines.join("\n"), tail = text.slice(-limit)
+  const question = lines.filter(line => line.startsWith("提問：")).at(-1)
+  if (!question || tail.includes(question)) return tail
+  const head = question + "\n…\n"
+  return head + text.slice(head.length - limit)
 }
 
 export function activity(messages: Message[]) {
@@ -112,7 +119,7 @@ export function activity(messages: Message[]) {
 
 // Mermaid 圖若會連到外部、執行動作或改變設定就不畫：設定指令與設定區塊、點擊動作、圖片節點、樣式裡的網址、HTML、任何網址。
 export function risky(source: string) {
-  return /^\s*---/.test(source) || /%%\{|@\{|url\(|\bhref\b|(?:^|;)\s*(?:click|link|links)\b|<\/?[a-z]|\/\//im.test(source)
+  return /^\s*---/.test(source) || /%%\{|@\{|url\(|\bhref\b|(?:^|;|\bend)\s*(?:click|link|links)\b|<\/?[a-z]|\/\//im.test(source)
 }
 
 export function latestDiagram(messages: Message[]) {

@@ -39,6 +39,8 @@ test("模型的圖解：程式碼區塊照原樣，一般文字拆掉圖片、�
     ["> ~~~ Mermaid\n> flowchart TD\n> ~~~", "> ~~~\n> flowchart TD\n> ~~~"],
     ["> ```&#109;ermaid\n> flowchart TD\n> ```", "> ```\n> flowchart TD\n> ```"],
     ["1. ```mermaid\n   flowchart TD", "1. ```\n   flowchart TD"],
+    ["- [ ] ```mermaid\n- [x] ~~~mermaid", "- [ ] ```\n- [x] ~~~"],
+    ["- 步驟\n\t```mermaid\n\tflowchart TD", "- 步驟\n\t```\n\tflowchart TD"],
   ]) {
     assert.equal(tidy(bad), safe)
     assert.equal(tidy(safe), safe)
@@ -77,7 +79,7 @@ test("模型的圖解：程式碼區塊照原樣，一般文字拆掉圖片、�
 test("Mermaid 圖檢查沒問題才畫，會連到外部、執行動作或改設定的當程式碼原樣顯示", () => {
   const kind = (source, open = "```mermaid", close = "```") => analysis.parts(analysis.tidy(open + "\n" + source + "\n" + close))[0]
   for (const bad of ["%%{init: {}}%%\nflowchart TD\nA --> B", "flowchart TD\nA --> B\nclick A callback",
-    "flowchart TD\nA-->B; click A callback", "---\nconfig:\n  theme: dark\n---\nflowchart TD\nA --> B",
+    "flowchart TD\nA-->B; click A callback", "flowchart TD\nsubgraph g\nA\nend click A callback", "sequenceDiagram\nopt x\nA->>B: y\nend link A: x", "---\nconfig:\n  theme: dark\n---\nflowchart TD\nA --> B",
     'flowchart TD\nA@{ img: "a.png" } --> B', 'flowchart TD\nA@{ "img": "https\\x3a//example.com/a.png" }', 'flowchart TD\nA@{ "img": "//example.com/a.png" }',
     "flowchart TD\nA --> B\nstyle A fill:url(x)", "flowchart TD\nA[<img src=x>] --> B", "flowchart TD\nA[https://example.com] --> B"]) {
     assert.deepEqual(kind(bad), { kind: "code", text: bad })
@@ -106,14 +108,24 @@ test("交給模型的對話保留換行與程式碼區塊，遮蔽金鑰，不�
   assert.doesNotMatch(text, /內部|秘密|檔案內容/)
   // 太長的提問只留開頭 2000 字。
   assert.equal(text.split("\n")[1].length, 2000 - "第一行\n".length)
-  // 每段回覆只留開頭 4000 字；總量超過 16,000 字元時留最新的。訊息由新到舊排列。
+  // Tab 縮排照原樣留著。
+  assert.equal(context([{ type:"user", text:"build:\n\tgo build" }]), "提問：build:\n\tgo build")
+  // 每段回覆只留開頭 4000 字；總量超過 16,000 字元時留最新的，但最後一則提問一定保留。訊息由新到舊排列。
   const many = context([
     ...Array.from({ length: 6 }, (_, i) => ({ type:"assistant", time:{completed:1}, content:[{type:"text",text:"第" + (6 - i) + "段" + "字".repeat(5000)}] })),
-    { type:"user", text:"最早的提問" },
+    { type:"user", text:"最後的提問" }, { type:"user", text:"更早的提問" },
   ])
   assert.equal(many.length, 16000)
   assert.ok(many.endsWith("\n助手：第6段" + "字".repeat(3997)))
-  assert.doesNotMatch(many, /最早的提問|第[123]段/)
+  assert.ok(many.startsWith("提問：最後的提問\n…\n字"))
+  assert.doesNotMatch(many, /更早的提問|第[123]段/)
+  // 最後一則提問本來就在範圍內時不重複放；沒有提問時只留最新的。
+  const reply = { type:"assistant", time:{completed:1}, content:Array(5).fill({type:"text",text:"字".repeat(4000)}) }
+  const near = context([{ type:"user", text:"剛剛的提問" }, reply])
+  assert.equal(near.length, 16000)
+  assert.equal(near.split("剛剛的提問").length, 2)
+  assert.ok(near.endsWith("\n提問：剛剛的提問"))
+  assert.match(context([reply]), /^字{3988}\n助手：/)
   // 只看最近 100 筆訊息。
   const hundred = context([...Array.from({ length: 100 }, (_, i) => ({ type:"user", text:"近" + i })), { type:"user", text:"第一百零一筆" }])
   assert.match(hundred, /^提問：近99\n[\s\S]*\n提問：近0$/)
