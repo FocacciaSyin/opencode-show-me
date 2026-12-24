@@ -64,6 +64,7 @@ function listing(p: Listing, kind: Listing["kind"], title: string): Listing {
 }
 
 // 模型偶爾多寫或漏寫括號。照順序配對：對不上的右括號丟掉，沒關的在結尾補上。
+// 停在一句話中間的回覆不補，讓它解析失敗，避免把殘缺的圖當成完整結果。
 function balance(text: string) {
   let out = "", quoted = false
   const open: string[] = []
@@ -80,7 +81,7 @@ function balance(text: string) {
     }
     out += c
   }
-  return out + (quoted ? '"' : "") + open.reverse().join("")
+  return out + open.reverse().join("")
 }
 
 // 最多留兩張不同種類的圖。其中一張格式不對時保留其他的，避免整次結果作廢；全部不對才算失敗。

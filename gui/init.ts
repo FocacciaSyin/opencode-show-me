@@ -116,7 +116,7 @@ export default plugin.defineWindow(ctx => {
     try {
       const value = saved.Get(id)
       if (!value || typeof value.key !== "string") return
-      const study: Study = { key: value.key, state: "done", plans: parsePlans(JSON.stringify(value.plans)), time: Number(value.time) || undefined }
+      const study: Study = { key: value.key, state: "done", plans: parsePlans(JSON.stringify(value.plans)), time: new Date(value.time).getTime() || undefined }
       studies.set(id, study)
       return study
     } catch { /* 當作沒有存檔。 */ }
@@ -141,7 +141,8 @@ export default plugin.defineWindow(ctx => {
       study.plans = parsePlans(await generate(session, instruction + flow.input, 120))
       study.time = system.Now()
       study.state = "done"
-      saved.Set(id, { key: study.key, time: study.time, plans: study.plans })
+      // 等待期間若已開始整理更新的對話，這份就是舊的，不能蓋掉存檔。
+      if (studies.get(id) === study) saved.Set(id, { key: study.key, time: study.time, plans: study.plans })
     } catch {
       study.state = "failed"
     }
