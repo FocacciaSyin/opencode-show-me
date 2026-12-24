@@ -1,6 +1,6 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
-import { activity, context, excerpt, parseSteps, chart, latestDiagram } from "./steps.ts"
+import { activity, context, excerpt, parseSteps, chart, latestDiagram, keyHint } from "./steps.ts"
 import { instruction, parsePlan, drawPlan, lesson, type Plan } from "./analysis.ts"
 
 const example = "收到使用者的問題\n整理摘要與步驟\n繪製流程圖\n在側邊面板播放"
@@ -219,18 +219,18 @@ export default plugin.defineWindow(ctx => {
       const reduced = app.ReducedMotion()
       const binds = shortcuts.map(s => commands.Keybind(`opencode-show-me.${s.id}`))
       return view.Memo("flow", JSON.stringify([id, version, reduced, width, binds]), () => {
-        // 按鈕旁顯示目前的按鍵；使用者在設定清除按鍵後就不顯示。
         const control = (text: string, action: Action, disabled = false) =>
-          ui.row({ align: "center", gap: 4 }, [
-            ui.button({ text, disabled, onPress: view.Handler(() => act(id, action)) }),
-            binds[shortcuts.findIndex(s => s.id === action)] &&
-              ui.keybind({ command: `opencode-show-me.${action}` }),
-          ])
+          ui.button({ text, disabled, onPress: view.Handler(() => act(id, action)) })
+        // 按鍵集中在底部一行小字，避免把按鈕擠到換行；只列目前能用的動作。
+        const hint = (labels: string[]) =>
+          ui.text(keyHint(labels.map((label, i) => [binds[i + binds.length - labels.length], label])),
+            { wrap: true, size: 12, color: "text-weak" })
         if (!flow?.steps.length) return ui.col({ pad: 16, gap: 12 }, [
           ui.text(flow?.notice ?? (flow ? "請提供 2 至 8 個步驟，每步一行，最多 60 字。" :
             "從目前對話整理最近的提問、操作與結果。"), { wrap: true }),
           control("讀取最近對話", "recent"),
           ui.button({ text: "播放範例", onPress: view.Handler(() => open(id, example)) }),
+          hint(["讀取"]),
         ])
         const { steps, index, elapsed, timer } = flow
         const count = lengthOf(flow)
@@ -288,12 +288,13 @@ export default plugin.defineWindow(ctx => {
               ])
             },
           }),
-          !original && count > 1 && ui.row({ gap: 8, wrap: true }, [
+          !original && count > 1 && ui.row({ gap: 6, wrap: true }, [
             control("上一步", "prev", index === 0),
             control(last ? "已完成" : timer ? "暫停" : index || elapsed ? "繼續" : "播放", "play", last),
             control("下一步", "next", last),
             control("重播", "replay"),
           ]),
+          hint([...(!original && count > 1 ? ["上一步", "播放", "下一步", "重播"] : []), flow.recent ? "重新整理" : "返回"]),
         ])
       })
     },

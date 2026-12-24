@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import ts from "typescript"
 import { readFileSync } from "node:fs"
 import { diagram } from "./comparison/html.ts"
-import { activity, excerpt, parseSteps, chart, latestDiagram } from "./gui/steps.ts"
+import { activity, excerpt, parseSteps, chart, latestDiagram, keyHint } from "./gui/steps.ts"
 import { context } from "./gui/steps.ts"
 import * as analysis from "./gui/analysis.ts"
 
@@ -54,6 +54,11 @@ test("對話倒序轉時間軸，只保留可見內容、工具狀態與檔名",
     "助手｜驗證未通過", "變更 1 個檔案｜a.ts", "回合失敗"])
 })
 
+test("按鍵說明合併相同修飾鍵，改過的另外列，清除的不列", () => {
+  assert.equal(keyHint([["alt+shift+b", "上一步"], ["mod+p", "播放"], [null, "下一步"], ["alt+shift+s", "重播"], ["F8", "返回"]]),
+    "Alt+Shift ＋ B 上一步、S 重播；Ctrl／Cmd ＋ P 播放；F8 返回")
+})
+
 test("流程保留順序，限制步數與文字長度", () => {
   assert.deepEqual(parseSteps(" 開始\r\n\n結束 "), ["開始", "結束"])
   for (const input of ["一", "步\n".repeat(9), "a\n" + "字".repeat(61), "a\nb\u0000c"])
@@ -75,8 +80,8 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   const node = (props, children) => ({ ...props, children })
   const modules = {
     "@opencode/plugin": { default: { defineWindow: fn => fn } },
-    "@opencode/ui": { default: { col: node, row: node, frame: node, markdown: node, canvas: node, text: s => s, button: node, keybind: node, virtualList: node } },
-    "./steps.ts": { parseSteps, activity, excerpt, chart, latestDiagram, context },
+    "@opencode/ui": { default: { col: node, row: node, frame: node, markdown: node, canvas: node, text: s => s, button: node, virtualList: node } },
+    "./steps.ts": { parseSteps, activity, excerpt, chart, latestDiagram, context, keyHint },
     "./analysis.ts": analysis,
   }
   let request, onChange
@@ -112,7 +117,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
     ["replay", "alt+shift+s", true], ["recent", "alt+shift+u", true],
   ])
   const render = () => panel.render({ Memo: (_, version, fn) => { memo = version; return fn() }, Handler: fn => fn }, { sessionId: id, width: 300 }).children
-  const press = text => render()[2].children.map(pair => pair.children[0]).find(b => b.text === text).onPress()
+  const press = text => render()[2].children.find(b => b.text === text).onPress()
   function tick(ms) {
     now += ms
     assert.equal(jobs.size, 1)
@@ -145,12 +150,11 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.equal(render()[1].scrollToIndex, 0)
   assert.equal(jobs.size, 1)
   press("暫停")
-  // 每個按鈕旁都有對應的按鍵；清除按鍵後畫面要重建並移除標示，面板隱藏時停用。
-  const chips = () => [render()[0].children[0], ...render()[2].children].map(pair => pair.children[1]?.command)
-  assert.deepEqual(chips(), ["recent", "prev", "play", "next", "replay"].map(name => "opencode-show-me." + name))
+  // 按鍵說明集中在底部一行；清除按鍵後畫面要重建並移除說明，面板隱藏時停用。
+  assert.equal(render()[3], "Alt+Shift ＋ B 上一步、P 播放、N 下一步、S 重播、U 返回")
   const before = memo
   unbound = "opencode-show-me.next"
-  assert.equal(chips()[3], undefined)
+  assert.equal(render()[3], "Alt+Shift ＋ B 上一步、P 播放、S 重播、U 返回")
   assert.notEqual(memo, before)
   assert.equal(commands.get("next").enabled(), true)
   state = "listed"
@@ -193,7 +197,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   const sent = posts
   action.run({ sessionId: id, code: "開始\n完成" })
   action.run({ sessionId: id, code: "其他\n完成" })
-  const back = render()[0].children[0].children[0]
+  const back = render()[0].children[0]
   assert.equal(back.text, "← 返回最近對話")
   back.onPress()
   await request
@@ -219,6 +223,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   await request
   assert.equal(render()[1].children[3].source, "```mermaid\nflowchart TD\nA --> B\n```")
   assert.equal(render()[2], false)
+  assert.equal(render()[3], "Alt+Shift ＋ U 重新整理")
   for (const name of ["next", "play", "replay", "prev"]) commands.get(name).run()
   assert.equal(jobs.size, 0)
   render()[1].children[0].children.find(b => b.text === "時序").onPress()
@@ -229,5 +234,6 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.notEqual(request, old)
   panel.onClose({ sessionId: id })
   await request
-  assert.equal(render()[1].children[0].text, "讀取最近對話")
+  assert.equal(render()[1].text, "讀取最近對話")
+  assert.equal(render()[3], "Alt+Shift ＋ U 讀取")
 })

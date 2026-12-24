@@ -11,6 +11,19 @@ export function excerpt(text: string, limit = 80) {
     .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, limit)
 }
 
+// 把快捷鍵排成一行說明，相同的修飾鍵（如 Alt+Shift）只寫一次；沒有設定按鍵的動作不列。
+export function keyHint(items: [string | null, string][]) {
+  const groups = new Map<string, string[]>()
+  for (const [bind, label] of items) {
+    if (!bind) continue
+    const text = bind.replace(/\bmod\b/i, "Ctrl／Cmd").replace(/\b[a-z]/g, c => c.toUpperCase())
+    const cut = text.lastIndexOf("+")
+    const prefix = text.slice(0, Math.max(0, cut))
+    groups.set(prefix, [...groups.get(prefix) ?? [], `${text.slice(cut + 1)} ${label}`])
+  }
+  return [...groups].map(([prefix, keys]) => (prefix && prefix + " ＋ ") + keys.join("、")).join("；")
+}
+
 export type Message = {
   id?: string
   type: string; text?: string; outcome?: string; error?: unknown; time?: { completed?: number }
