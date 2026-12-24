@@ -53,8 +53,8 @@ function defuse(text: string) {
     // 其餘寫法把關鍵的符號拆開：![ 是圖片，]( 是連結，]: 是另一行才寫網址的定義，< 是 HTML 標籤或角括號網址。
     .replace(/!\[/g, "! [").replace(/\]\(/g, "] (").replace(/\]:/g, "] :")
     .replace(/<(?=[a-z\/!?])/gi, "＜")
-    // 縮排或引用裡的 Mermaid 區塊沒有被切出來檢查，改成文字，不讓 Desktop 畫圖。
-    .replace(/((?:`{3,}|~{3,})[^\n]*?)mermaid/gi, "$1text")
+    // 縮排、清單或引用裡的程式碼區塊沒有被切出來檢查，把開頭標的語言整段拿掉，Desktop 就只會當成一般程式碼，不會畫成 Mermaid 圖。
+    .replace(/^([ \t>*+\-\d.)]*(?:`{3,}|~{3,}))[^\n]*$/gm, "$1")
 }
 
 // 把模型的回覆整理成可以放進面板的 Markdown，空的回覆丟出錯誤。存檔讀回來的內容也用這裡檢查。
@@ -74,9 +74,11 @@ export function tidy(raw: unknown) {
 export type Part = { kind: "prose" | "code" | "mermaid"; text: string; language?: string }
 
 // 把整理過的圖解切成畫面上的各段。Mermaid 圖檢查沒問題才畫，否則當程式碼原樣顯示。
+// 一般文字在這裡再拆一次：整理時拿掉圖片或連結後，剩下的符號可能湊成新的程式碼區塊，讓切法和整理時不同。
+// 以這次切出來的為準，交給 Desktop 排版的文字就一定是拆過的。
 export function parts(text: string): Part[] {
   return scan(text).map((piece): Part => {
-    if (!piece.fence) return { kind: "prose", text: piece.raw.join("\n") }
+    if (!piece.fence) return { kind: "prose", text: defuse(piece.raw.join("\n")) }
     const body = piece.raw.slice(1, piece.closed ? -1 : undefined).join("\n")
     const language = /^[\w+#.-]+/.exec(piece.info ?? "")?.[0].toLowerCase()
     if (language !== "mermaid") return { kind: "code", text: body, language }

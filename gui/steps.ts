@@ -9,8 +9,8 @@ export function parseSteps(code: string) {
 // 涵蓋私鑰、網址裡的密碼、「名稱=值」寫法的密碼與權杖、常見服務的金鑰開頭，以及 JWT（三段用句點相連的登入憑證）。
 export function redact(text: string) {
   return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, "[遮蔽]")
-    .replace(/(:\/\/[^\s:\/@]+:)[^\s@\/]+@/g, "$1[遮蔽]@")
-    .replace(/(?:bearer\s+|(?:token|password|passwd|pwd|api[_-]?key|secret|authorization)["']?\s*[:=]\s*["']?(?:(?:basic|bearer)\s+)?)[^\s"',}]+|(?:sk-|ghp_|github_pat_)[\w-]{8,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+/gi, "[遮蔽]")
+    .replace(/(:\/\/[^\s:\/@]*:)[^\s@\/]+@/g, "$1[遮蔽]@")
+    .replace(/(?:bearer\s+|(?:token|password|passwd|pwd|api[_-]?key|secret(?:[_-]?(?:access[_-]?)?key)?|authorization)["']?\s*[:=]\s*["']?(?:(?:basic|bearer)\s+)?)[^\s"',}]+|\b(?:sk-|ghp_|github_pat_)[\w-]{8,}|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]+/gi, "[遮蔽]")
     .replace(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e\u2066-\u2069]/g, " ")
 }
 

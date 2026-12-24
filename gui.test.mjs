@@ -34,9 +34,11 @@ test("模型的圖解：程式碼區塊照原樣，一般文字拆掉圖片、�
     ["`` <img src=x> ` 與 `Map<string, Flow>`", "`` ＜img src=x> ` 與 `Map＜string, Flow>`"],
     ["| `x | <img src=https://example.com/x>` |", "| `x | ＜img src=https://example.com/x>` |"],
     ["> ```\n> <img src=x>\n> ```", "> ```\n> ＜img src=x>\n> ```"],
-    // 縮排四格以上或引用裡的 Mermaid 區塊沒有切出來檢查，改成文字。
-    ["- 步驟\n    ```mermaid\n    flowchart TD\n    click A callback\n    ```", "- 步驟\n    ```text\n    flowchart TD\n    click A callback\n    ```"],
-    ["> ~~~ Mermaid\n> flowchart TD\n> ~~~", "> ~~~ text\n> flowchart TD\n> ~~~"],
+    // 縮排四格以上、清單或引用裡的程式碼區塊沒有切出來檢查，把標的語言拿掉，就不會被畫成 Mermaid 圖。
+    ["- 步驟\n    ```mermaid\n    flowchart TD\n    click A callback\n    ```", "- 步驟\n    ```\n    flowchart TD\n    click A callback\n    ```"],
+    ["> ~~~ Mermaid\n> flowchart TD\n> ~~~", "> ~~~\n> flowchart TD\n> ~~~"],
+    ["> ```&#109;ermaid\n> flowchart TD\n> ```", "> ```\n> flowchart TD\n> ```"],
+    ["1. ```mermaid\n   flowchart TD", "1. ```\n   flowchart TD"],
   ]) {
     assert.equal(tidy(bad), safe)
     assert.equal(tidy(safe), safe)
@@ -52,6 +54,14 @@ test("模型的圖解：程式碼區塊照原樣，一般文字拆掉圖片、�
     { kind: "prose", text: "＜b>粗體＜/b>" },
     { kind: "code", text: "-<a>", language: "diff" },
   ])
+  // 拿掉圖片或連結後，剩下的符號可能湊成新的程式碼區塊，讓原本在區塊裡的內容變成一般文字。
+  // 不論怎麼切，畫面上的一般文字都必須是拆過的。
+  for (const text of ["![](a)```\nx\n```\n![p](https://example.com/p.png) 與 <img src=x>\n```",
+    "[```](http://a)\nx\n```\n[文件][r] ![q][r]\n[r]: https://example.com\n```"]) {
+    const prose = parts(tidy(text)).filter(part => part.kind === "prose")
+    assert.ok(prose.length)
+    for (const part of prose) assert.doesNotMatch(part.text, /!\[|\]\(|\]:|<[a-z]/)
+  }
   // 太長的回覆截斷；沒寫完的程式碼區塊到結尾都算程式碼。
   const long = tidy("```text\n" + "行\n".repeat(5000) + "<img src=x>")
   assert.ok(long.length <= 8000)
@@ -118,7 +128,10 @@ test("常見的金鑰寫法都會遮蔽，一般網址與文字不受影響", ()
     ["pwd=hunter2 passwd: hunter3 token=abc", "[遮蔽] [遮蔽] [遮蔽]"],
     ["金鑰 AKIAIOSFODNN7EXAMPLE 與 sk-abcdefgh12", "金鑰 [遮蔽] 與 [遮蔽]"],
     ["eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9P", "[遮蔽]"],
+    ["redis://:s3cret@cache.local", "redis://:[遮蔽]@cache.local"],
+    ["AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI 與 SECRET_KEY: abc", "AWS_[遮蔽] 與 [遮蔽]"],
     ["https://example.com:8080/a:b 於 12:30 寄給 a@b.c，用 basic 認證", "https://example.com:8080/a:b 於 12:30 寄給 a@b.c，用 basic 認證"],
+    ["task-scheduler.ts 與 risk-assessment 不是金鑰", "task-scheduler.ts 與 risk-assessment 不是金鑰"],
   ]) assert.equal(redact(text), safe)
 })
 
