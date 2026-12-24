@@ -1,9 +1,15 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
-import { activity, excerpt, parseSteps } from "./steps.ts"
+import { activity, context, excerpt, parseSteps, chart, latestDiagram } from "./steps.ts"
+import { instruction, parsePlan, drawPlan, type Plan } from "./analysis.ts"
 
 const example = "收到使用者的問題\n整理摘要與步驟\n繪製流程圖\n在側邊面板播放"
-type Flow = { steps: string[]; index: number; elapsed: number; timer?: TaskHandle; recent?: boolean; notice?: string; busy?: boolean }
+type Flow = { steps: string[]; index: number; elapsed: number; timer?: TaskHandle; recent?: boolean; notice?: string; busy?: boolean; source?: string; mode?: "原圖" | "流程" | "時序" | "AI 圖解"
+  plan?: Plan; auto?: boolean; input?: string; status?: string; loading?: boolean }
+
+function lengthOf(flow: Flow) {
+  return flow.mode === "AI 圖解" && flow.plan ? flow.plan.frames.length : flow.steps.length
+}
 
 export default plugin.defineWindow(ctx => {
   const layout = ctx.GetService("Layout")
@@ -24,14 +30,14 @@ export default plugin.defineWindow(ctx => {
     stop(flow)
     if (flow.index !== index) flow.elapsed = 0
     flow.index = index
-    if (running && index < flow.steps.length - 1) {
+    if (running && index < lengthOf(flow) - 1) {
       const start = system.Now() - flow.elapsed
       function tick() {
         flow.timer = undefined
         if (sessions.Routed()?.id === id) {
           flow.elapsed = Math.max(0, system.Now() - start)
           if (flow.elapsed >= 2000) return play(id, flow, true, index + 1)
-          flow.timer = task.delay(app.ReducedMotion() ? (2000 - flow.elapsed) / 1000 : 1 / 30, tick)
+          flow.timer = task.delay(flow.recent || app.ReducedMotion() ? (2000 - flow.elapsed) / 1000 : 1 / 30, tick)
         }
         changed.Fire()
       }
@@ -48,6 +54,39 @@ export default plugin.defineWindow(ctx => {
     play(id, flow, !app.ReducedMotion())
   }
 
+  async function analyze(id: string, flow: Flow) {
+    const session = sessions.Routed()
+    if (session?.id !== id || flow.loading || flows.get(id) !== flow) return
+    flow.auto = true
+    if (session.busy || !flow.input || !session.providerId || !session.modelId) {
+      flow.busy = session.busy
+      flow.status = session.busy ? "回合完成後分析" : "缺少對話或模型，請重新整理。"
+      changed.Fire()
+      return
+    }
+    flow.loading = true
+    flow.status = "分析任務關係中…"
+    changed.Fire()
+    try {
+      const result = await server.RequestAsync("POST", "/api/experimental/generate/text", {
+        model: { providerID: session.providerId, id: session.modelId }, prompt: instruction + flow.input,
+      }, { server: session.serverId, directory: session.directory, timeout: 60 })
+      if (flows.get(id) !== flow || !flow.auto) return
+      if (!result.ok) throw Error()
+      flow.plan = parsePlan(result.json?.data?.text)
+      flow.mode = "AI 圖解"
+      flow.status = undefined
+      flow.elapsed = 0
+      play(id, flow, !app.ReducedMotion(), 0)
+    } catch {
+      flow.status = "分析失敗，已保留本機圖解。可再按 AI 圖解。"
+      flow.auto = false
+    } finally {
+      flow.loading = false
+      changed.Fire()
+    }
+  }
+
   function recent(id: string) {
     const session = sessions.Routed()
     if (!session || session.id !== id) return
@@ -62,12 +101,24 @@ export default plugin.defineWindow(ctx => {
           undefined, { server: session.serverId, timeout: 10 })
         if (!response.ok || !Array.isArray(response.json?.data)) throw Error()
         flow.steps = activity(response.json.data)
+        flow.source = latestDiagram(response.json.data)
+        flow.input = context(response.json.data)
         flow.notice = "還沒有可顯示的訊息。"
       } catch {
         flow.steps = timeline.Turns(id).filter(t => t.text?.trim()).slice(-8).map(t => `${t.role === "user" ? "提問" : "助手"}｜${excerpt(t.text)}`)
         flow.notice = "無法讀取操作，請重新整理。"
       }
-      if (flows.get(id) === flow) play(id, flow, !app.ReducedMotion())
+      flow.mode = flow.source ? "原圖" : old?.mode === "流程" ? "流程" : "時序"
+      if (flows.get(id) !== flow) return
+      play(id, flow, !flow.source && !app.ReducedMotion())
+      if (old?.auto && flow.steps.length) {
+        if (old.input === flow.input && old.plan) {
+          flow.plan = old.plan
+          flow.auto = true
+          flow.mode = "AI 圖解"
+          play(id, flow, !app.ReducedMotion(), 0)
+        } else await analyze(id, flow)
+      }
     })
   }
 
@@ -91,7 +142,7 @@ export default plugin.defineWindow(ctx => {
   ctx.AddPanel({
     id: "flow", title: "Show Me", width: 400,
     onFocus({ sessionId }) {
-      if (!flows.has(sessionId) || flows.get(sessionId)?.recent) recent(sessionId)
+      if (!flows.get(sessionId)?.loading && (!flows.has(sessionId) || flows.get(sessionId)?.recent)) recent(sessionId)
     },
     onClose({ sessionId }) {
       const flow = flows.get(sessionId)
@@ -99,11 +150,11 @@ export default plugin.defineWindow(ctx => {
       flows.delete(sessionId)
       changed.Fire()
     },
-    render(view, { sessionId: id }) {
+    render(view, { sessionId: id, width }) {
       const flow = flows.get(id)
       const version = changed.Version()
       const reduced = app.ReducedMotion()
-      return view.Memo("flow", JSON.stringify([id, version, reduced]), () => {
+      return view.Memo("flow", JSON.stringify([id, version, reduced, width]), () => {
         if (!flow?.steps.length) return ui.col({ pad: 16, gap: 12 }, [
           ui.text(flow?.notice ?? (flow ? "請提供 2 至 8 個步驟，每步一行，最多 60 字。" :
             "從目前對話整理最近的提問、操作與結果。"), { wrap: true }),
@@ -111,36 +162,55 @@ export default plugin.defineWindow(ctx => {
           ui.button({ text: "播放範例", onPress: view.Handler(() => open(id, example)) }),
         ])
         const { steps, index, elapsed, timer } = flow
-        const last = index === steps.length - 1
+        const count = lengthOf(flow)
+        const last = index === count - 1
+        const plan = flow.mode === "AI 圖解" ? flow.plan : undefined
+        const frame = plan?.frames[index]
         const button = (text: string, run: () => void, disabled = false) =>
           ui.button({ text, disabled, onPress: view.Handler(run) })
-        return ui.col({ w: "full", h: "full", pad: 16, gap: 12 }, [
-          ui.row({ w: "full", align: "center", justify: "between" }, [
+        const original = flow.mode === "原圖"
+        return ui.col({ w: "full", h: "full", pad: 12, gap: 12 }, [
+          ui.row({ w: "full", align: "center", justify: "between", wrap: true, gap: 6 }, [
             ui.text(flow.recent ? "最近行為" : "流程圖解", { weight: "semibold", size: 16 }),
             button(flow.recent ? "重新整理" : "最近行為", () => recent(id)),
-            ui.text(`${index + 1} / ${steps.length}`, { color: "text-weak" }),
+            !original && count > 0 && ui.text(`${index + 1} / ${count}`, { color: "text-weak" }),
           ]),
-          ui.virtualList({
-            key: id, grow: 1, w: "full", count: steps.length, estimatedRowHeight: 80,
-            version: JSON.stringify([steps, index, reduced]), scrollToIndex: index,
+          flow.recent ? ui.col({ w: "full", grow: 1, scrollY: true, gap: 12 }, [
+            ui.row({ gap: 6, wrap: true }, (["AI 圖解", "原圖", "流程", "時序"] as const).filter(m => m !== "原圖" || flow.source)
+              .map(mode => button(mode, () => {
+                if (mode === "AI 圖解" && !flow.plan) return task.spawn(() => analyze(id, flow))
+                flow.auto = mode === "AI 圖解"
+                flow.status = undefined
+                flow.mode = mode
+                flow.elapsed = 0
+                play(id, flow, mode !== "原圖" && !reduced, 0)
+              }, mode === flow.mode || (mode === "AI 圖解" && !!flow.loading)))),
+            ui.text(flow.status ?? (plan ? plan.summary : "AI 圖解會將近期對話送至目前模型，並隨回合更新，可能計費。"), { wrap: true, size: 12 }),
+            !original && ui.text(plan ? frame ? `${({done:"已完成",failed:"失敗",running:"進行中"})[frame[1]]}｜${plan.nodes[plan.edges[frame[0]][0]]} → ${plan.nodes[plan.edges[frame[0]][1]]}` : "概念示意，未確認執行路徑" : steps[index].replace(/[*`]/g, ""), { wrap: true }),
+            ui.markdown({ w: "full", source: "```mermaid\n" + (plan ? drawPlan(plan, index) : original ? flow.source : chart(steps, flow.mode === "時序", index)) + "\n```" }),
+          ]) : ui.virtualList({
+            key: id, grow: 1, w: "full", count: steps.length, estimatedRowHeight: 84,
+            version: JSON.stringify([steps, index, reduced, width]), scrollToIndex: index,
             rowVersions: steps.map((_, i) => i === index ? version : 0),
             renderRow(i) {
               const current = i === index
-              const progress = last || reduced ? 1 : Math.max(.01, elapsed / 2000)
-              return ui.row({ w: "full", align: "center", gap: 12 }, [
-                ui.canvas({ w: 52, h: 80, viewBox: [52, 80], align: "center", justify: "center", shapes: [
-                  { kind: "rect", rect: [25, 0, 2, i ? 14 : 0], fill: i <= index ? "status-success" : "border-weak" },
-                  { kind: "rect", rect: [25, 66, 2, i < steps.length - 1 ? 14 : 0], fill: i < index ? "status-success" : "border-weak" },
-                  { kind: "circle", center: [26, 40], radius: 17, stroke: i <= index ? "status-success" : "border-weak", strokeWidth: 2 },
-                  { kind: "arc", center: [26, 40], radius: 23, startAngle: -Math.PI / 2,
-                    endAngle: Math.PI * (2 * progress - .5), stroke: "status-success", strokeWidth: current ? 3 : 0, cap: "round" },
-                ] }, [ui.text(String(i + 1))]),
-                ui.text(steps[i], { grow: 1, wrap: true, size: 15, weight: current ? "semibold" : undefined,
-                  color: current ? "status-success" : "text-base" }),
+              const color = steps[i].startsWith("失敗") || steps[i].endsWith("失敗") ? "status-danger" : "status-success"
+              const line = i <= index ? color : "text-weak"
+              return ui.col({ w: "full", align: "center" }, [
+                ui.frame({ maxW: Math.min(340, Math.max(120, width - 64)), fill: "surface-1",
+                  border: current ? color : "border-weak", borderWidth: 1, radius: 4, px: 14, py: 9 }, [
+                  ui.text(steps[i], { wrap: true, size: 14, weight: current ? "semibold" : undefined,
+                    color: current ? color : "text-strong" }),
+                ]),
+                i < steps.length - 1 && ui.canvas({ w: 20, h: 44, viewBox: [20, 44], shapes: [
+                  { kind: "rect", rect: [9, 0, 2, 37], fill: line },
+                  { kind: "polygon", points: [[5, 36], [15, 36], [10, 44]], fill: line },
+                  { kind: "circle", center: [10, 5 + 30 * elapsed / 2000], radius: current && !reduced ? 4 : 0, fill: color },
+                ] }),
               ])
             },
           }),
-          ui.row({ gap: 6, wrap: true }, [
+          !original && count > 1 && ui.row({ gap: 6, wrap: true }, [
             button("上一步", () => play(id, flow, false, index - 1), index === 0),
             button(last ? "已完成" : timer ? "暫停" : index || elapsed ? "繼續" : "播放", () => play(id, flow, !timer), last),
             button("下一步", () => play(id, flow, false, index + 1), last),
