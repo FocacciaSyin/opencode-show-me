@@ -75,9 +75,10 @@ export function context(messages: Message[]) {
         [`工具：${excerpt(c.name)} ${c.state?.status}`] : [])
   })
   const text = lines.join("\n"), tail = text.slice(-limit)
-  const question = lines.filter(line => line.startsWith("提問：")).at(-1)
-  if (!question || tail.includes(question)) return tail
-  const head = question + "\n…\n"
+  // 用位置判斷提問是否完整留在範圍內；比對文字的話，回覆裡引用相同的字會誤判。
+  const at = lines.map(line => line.startsWith("提問：")).lastIndexOf(true)
+  if (at < 0 || lines.slice(at).join("\n").length <= limit) return tail
+  const head = lines[at] + "\n…\n"
   return head + text.slice(head.length - limit)
 }
 
@@ -119,7 +120,7 @@ export function activity(messages: Message[]) {
 
 // Mermaid 圖若會連到外部、執行動作或改變設定就不畫：設定指令與設定區塊、點擊動作、圖片節點、樣式裡的網址、HTML、任何網址。
 export function risky(source: string) {
-  return /^\s*---/.test(source) || /%%\{|@\{|url\(|\bhref\b|(?:^|;|\bend)\s*(?:click|link|links)\b|<\/?[a-z]|\/\//im.test(source)
+  return /^\s*---/.test(source) || /%%\{|@\{|url\(|\bhref\b|(?:^|;)\s*(?:end\s+)*(?:click|link|links)\b|<\/?[a-z]|\/\//im.test(source)
 }
 
 export function latestDiagram(messages: Message[]) {

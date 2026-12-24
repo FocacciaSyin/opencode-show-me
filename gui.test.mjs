@@ -40,6 +40,9 @@ test("模型的圖解：程式碼區塊照原樣，一般文字拆掉圖片、�
     ["> ```&#109;ermaid\n> flowchart TD\n> ```", "> ```\n> flowchart TD\n> ```"],
     ["1. ```mermaid\n   flowchart TD", "1. ```\n   flowchart TD"],
     ["- [ ] ```mermaid\n- [x] ~~~mermaid", "- [ ] ```\n- [x] ~~~"],
+    // 同一行後面還有反引號的是行內程式碼，不是區塊開頭，後面的文字要留著。
+    ["- [ ] ```npm test``` 要先跑過\n- ```a``` 說明", "- [ ] ```npm test``` 要先跑過\n- ```a``` 說明"],
+    ["```npm test``` 要先跑過", "```npm test``` 要先跑過"],
     ["- 步驟\n\t```mermaid\n\tflowchart TD", "- 步驟\n\t```\n\tflowchart TD"],
   ]) {
     assert.equal(tidy(bad), safe)
@@ -87,6 +90,13 @@ test("Mermaid 圖檢查沒問題才畫，會連到外部、執行動作或改設
     assert.equal(latestDiagram([{ type:"assistant", time:{completed:1}, content:[{ type:"text", text:"```mermaid\n" + bad + "\n```" }] }]), undefined)
   }
   assert.deepEqual(kind("flowchart TD\nA[第一行<br/>第二行] <--> B"), { kind: "mermaid", text: "flowchart TD\nA[第一行 第二行] <--> B" })
+  // 節點文字或代號剛好含有 end、link、click 時照常畫圖；「更多」裡的原圖也一樣。
+  for (const good of ["flowchart TD\nA[Front-end link] --> B", "flowchart TD\nA[end-to-end click 測試] --> B",
+    "flowchart TD\nendLink --> B", "flowchart TD\nsubgraph g\nA\nend\nB --> A"]) {
+    assert.deepEqual(kind(good), { kind: "mermaid", text: good })
+    assert.equal(latestDiagram([{ type:"assistant", time:{completed:1}, content:[{ type:"text", text:"```mermaid\n" + good + "\n```" }] }]), good)
+  }
+  assert.equal(kind("flowchart TD\nsubgraph g; A; end click A callback").kind, "code")
   // 縮排三格以內、波浪號、更多反引號的寫法都算程式碼區塊，一樣檢查後才畫；認不出語言名稱的當程式碼。
   for (const [open, close] of [["  ```mermaid", "  ```"], ["~~~mermaid", "~~~"], ["````mermaid", "````"], ["``` Mermaid", "```"]]) {
     assert.equal(kind("flowchart TD\nA --> B", open, close).kind, "mermaid")
@@ -119,6 +129,11 @@ test("交給模型的對話保留換行與程式碼區塊，遮蔽金鑰，不�
   assert.ok(many.endsWith("\n助手：第6段" + "字".repeat(3997)))
   assert.ok(many.startsWith("提問：最後的提問\n…\n字"))
   assert.doesNotMatch(many, /更早的提問|第[123]段/)
+  // 後面的回覆剛好寫了和提問一樣的字，仍要補回真正的提問。
+  const quoted = context([{ type:"assistant", time:{completed:1}, content:[...Array(4).fill({type:"text",text:"字".repeat(4000)}),
+    {type:"text",text:"你說「提問：好的」"}] }, { type:"user", text:"好" }])
+  assert.equal(quoted.length, 16000)
+  assert.ok(quoted.startsWith("提問：好\n…\n"))
   // 最後一則提問本來就在範圍內時不重複放；沒有提問時只留最新的。
   const reply = { type:"assistant", time:{completed:1}, content:Array(5).fill({type:"text",text:"字".repeat(4000)}) }
   const near = context([{ type:"user", text:"剛剛的提問" }, reply])
