@@ -63,12 +63,35 @@ function listing(p: Listing, kind: Listing["kind"], title: string): Listing {
   return { kind, title, lines }
 }
 
+// 模型偶爾多寫或漏寫括號。照順序配對：對不上的右括號丟掉，沒關的在結尾補上。
+function balance(text: string) {
+  let out = "", quoted = false
+  const open: string[] = []
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === "\\") { out += c + (text[++i] ?? ""); continue }
+      if (c === '"') quoted = false
+    } else if (c === '"') quoted = true
+    else if (c === "{" || c === "[") open.push(c === "{" ? "}" : "]")
+    else if (c === "}" || c === "]") {
+      if (open.at(-1) !== c) continue
+      open.pop()
+    }
+    out += c
+  }
+  return out + (quoted ? '"' : "") + open.reverse().join("")
+}
+
 // 最多留兩張不同種類的圖。其中一張格式不對時保留其他的，避免整次結果作廢；全部不對才算失敗。
 // 存檔讀回來的資料也用這裡檢查，所以輸出只含畫面會用到的欄位。
 export function parsePlans(raw: string): Plans {
   if (!raw || raw.length > 20000) throw Error()
-  const data = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ""))
-  const summary = label(data.summary, 80)
+  const text = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "")
+  let data
+  try { data = JSON.parse(text) } catch { data = JSON.parse(balance(text)) }
+  // 結論只當文字顯示，不會放進圖裡，所以保留標點。
+  const summary = typeof data.summary === "string" ? excerpt(data.summary, 80) : ""
   if (!summary) throw Error()
   const views: View[] = []
   for (const item of Array.isArray(data.views) ? data.views.slice(0, 6) : []) {

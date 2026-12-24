@@ -40,6 +40,11 @@ test("最多留兩張不同種類的圖，格式不對的略過，全部不對�
   assert.deepEqual(parse({ ...plans, views: [bad, role, role, flow, { kind:"steps", lines:["甲","乙"] }] }).views.map(v => v.kind), ["role", "flow"])
   assert.throws(() => parse({ summary: "無", views: [bad] }))
   assert.throws(() => parse({ summary: "", views: [role] }))
+  // 模型多寫右括號或少寫結尾時，補正後照常使用；結論保留標點。
+  const text = JSON.stringify(plans)
+  assert.deepEqual(analysis.parsePlans(text.replace(/\}(?=,\{"kind"|\]\}$)/g, "}}")), parse(plans))
+  assert.deepEqual(analysis.parsePlans(text.slice(0, -2)), parse(plans))
+  assert.equal(parse({ ...plans, summary: "原本會登出；現在先換新（失敗才登出）" }).summary, "原本會登出；現在先換新（失敗才登出）")
   // 存檔讀回來會再檢查一次，結果要和第一次相同。
   assert.deepEqual(parse(parse(plans)), parse(plans))
 })
@@ -130,7 +135,7 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
     delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
   })
   let panel, action, onChange, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, cache = {}, fired = 0
-  let messages = [{ type: "user", text: "目前對話" }], answer = plans, posts = 0, model, gate, busy = false
+  let messages = [{ type: "user", text: "目前對話" }], answer = plans, posts = 0, model, gate, busy = false, cold = 0
   // disk 模擬 Desktop 幫外掛保存的資料，重開後還在；options 是使用者在 opencode.json 填的外掛設定。
   const commands = new Map(), disk = new Map(), options = {}
   const services = {
@@ -147,6 +152,10 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
         if (body.prompt.includes("指定節點")) return { ok: true, json: { data: { text: "確認修正有效" } } }
         posts++
         model = body.model
+        if (cold) {
+          cold--
+          return { ok: false, status: 404, json: { _tag: "ModelNotFoundError" } }
+        }
         await gate
         return answer ? { ok: true, json: { data: { text: JSON.stringify(answer) } } } : { ok: false }
       }
@@ -416,6 +425,20 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   assert.equal(more().title, "更多：原圖、操作紀錄")
   more().onToggle()
   assert.ok(charts().includes("```mermaid\nflowchart TD\nA --> B\n```"))
+  // Desktop 剛啟動時可能回「找不到模型」：等一下再試，最多兩次，成功就不算失敗。
+  cold = 2
+  messages = [{ type: "user", text: "剛啟動" }]
+  key("recent")
+  await settle()
+  assert.equal(posts, 7)
+  tick(1500)
+  await settle()
+  tick(1500)
+  await settle()
+  assert.equal(posts, 9)
+  assert.equal(jobs.size, 0)
+  assert.ok(!texts().some(text => text.startsWith("圖解整理失敗")))
+  assert.ok(texts().includes("修正後重試"))
   panel.onClose({ sessionId: id })
   assert.equal(render()[1].text, "讀取最近對話")
   assert.equal(render()[2], "Alt+Shift ＋ U 讀取")
