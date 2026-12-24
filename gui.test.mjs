@@ -84,13 +84,14 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
     spawn(fn) { request = fn() },
     delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
   })
-  let panel, action, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, messages = [{ type: "user", text: "目前對話" }], aiPlan = plan
+  let panel, action, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, messages = [{ type: "user", text: "目前對話" }], aiPlan = plan, posts = 0
   const commands = new Map()
   const services = {
     Layout: { OpenPanel() {}, PanelState: () => state },
     Commands: { Keybind: name => name === unbound ? null : commands.get(name.split(".")[1]).bind }, Sessions: { Routed: () => ({ id, providerId:"demo", modelId:"demo" }), Changed: { Connect(fn) { onChange = fn } } },
     Server: { async RequestAsync(method, path, body) {
       if (method === "POST") {
+        posts++
         assert.equal(path,"/api/experimental/generate/text")
         return {ok:true,json:{data:{text:body.prompt.includes("指定節點") ? "確認修正有效" : JSON.stringify(aiPlan)}}}
       }
@@ -145,7 +146,7 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.equal(jobs.size, 1)
   press("暫停")
   // 每個按鈕旁都有對應的按鍵；清除按鍵後畫面要重建並移除標示，面板隱藏時停用。
-  const chips = () => [render()[0].children[1], ...render()[2].children].map(pair => pair.children[1]?.command)
+  const chips = () => [render()[0].children[0], ...render()[2].children].map(pair => pair.children[1]?.command)
   assert.deepEqual(chips(), ["recent", "prev", "play", "next", "replay"].map(name => "opencode-show-me." + name))
   const before = memo
   unbound = "opencode-show-me.next"
@@ -188,6 +189,17 @@ test("原生面板播放、暫停、換對話、減少動態和關閉時的計�
   assert.equal(render()[0].children[2], "2 / 2")
   commands.get("next").run()
   assert.equal(render()[0].children[2], "2 / 2")
+  // 從 AI 圖解連開兩次指定流程，按左上角返回會回到原本的 AI 圖解，不重新呼叫模型。
+  const sent = posts
+  action.run({ sessionId: id, code: "開始\n完成" })
+  action.run({ sessionId: id, code: "其他\n完成" })
+  const back = render()[0].children[0].children[0]
+  assert.equal(back.text, "← 返回最近對話")
+  back.onPress()
+  await request
+  assert.equal(render()[0].children[0], "逐步圖解")
+  assert.match(render()[1].children[3].source, /重試/)
+  assert.equal(posts, sent)
   // 只有一步的圖解沒有播放按鈕，按重播不會清掉節點解說。
   aiPlan = { ...plan, frames: [[0, "failed"]] }
   messages = [{ type: "user", text: "新的對話" }]

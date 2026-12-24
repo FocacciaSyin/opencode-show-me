@@ -6,7 +6,9 @@ import { instruction, parsePlan, drawPlan, lesson, type Plan } from "./analysis.
 const example = "收到使用者的問題\n整理摘要與步驟\n繪製流程圖\n在側邊面板播放"
 type Flow = { steps: string[]; index: number; elapsed: number; timer?: TaskHandle; recent?: boolean; notice?: string; busy?: boolean; source?: string; mode?: "原圖" | "流程" | "時序" | "AI 圖解"
   plan?: Plan; auto?: boolean; input?: string; status?: string; loading?: boolean
-  question?: { node: number; answer?: string } }
+  question?: { node: number; answer?: string }
+  // 進入指定流程前的最近對話畫面，返回時用來保留 AI 圖解。
+  back?: Flow }
 
 function lengthOf(flow: Flow) {
   return flow.mode === "AI 圖解" && flow.plan ? flow.plan.frames.length || flow.plan.edges.length : flow.steps.length
@@ -62,7 +64,7 @@ export default plugin.defineWindow(ctx => {
   function open(id: string, code: string) {
     const previous = flows.get(id)
     if (previous) stop(previous)
-    const flow = { steps: parseSteps(code), index: 0, elapsed: 0 }
+    const flow: Flow = { steps: parseSteps(code), index: 0, elapsed: 0, back: previous?.recent ? previous : previous?.back }
     flows.set(id, flow)
     layout.OpenPanel("flow")
     play(id, flow, !app.ReducedMotion())
@@ -128,8 +130,9 @@ export default plugin.defineWindow(ctx => {
   function recent(id: string) {
     const session = sessions.Routed()
     if (!session || session.id !== id) return
-    const old = flows.get(id)
-    if (old) stop(old)
+    const current = flows.get(id)
+    if (current) stop(current)
+    const old = current?.back ?? current
     const flow: Flow = { steps: [], index: 0, elapsed: 0, recent: true, busy: session.busy, notice: "讀取最近對話中…" }
     flows.set(id, flow)
     changed.Fire()
@@ -240,10 +243,11 @@ export default plugin.defineWindow(ctx => {
         const original = flow.mode === "原圖"
         return ui.col({ w: "full", h: "full", pad: 12, gap: 12 }, [
           ui.row({ w: "full", align: "center", justify: "between", wrap: true, gap: 6 }, [
+            !flow.recent && control("← 返回最近對話", "recent"),
             ui.text(plan ? "逐步圖解" : flow.recent ? "最近行為" : "流程圖解", { weight: "semibold", size: 16 }),
-            control(flow.recent ? "重新整理" : "最近行為", "recent"),
+            flow.recent && control("重新整理", "recent"),
             !original && count > 0 && ui.text(`${index + 1} / ${count}`, { color: "text-weak" }),
-          ]),
+          ].filter(Boolean)),
           flow.recent ? ui.col({ w: "full", grow: 1, scrollY: true, gap: 12 }, [
             ui.row({ gap: 6, wrap: true }, (["AI 圖解", "原圖", "流程", "時序"] as const).filter(m => m !== "原圖" || flow.source)
               .map(mode => button(mode, () => {
