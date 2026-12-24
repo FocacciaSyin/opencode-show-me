@@ -137,18 +137,27 @@ export default plugin.defineWindow(ctx => {
     const study: Study = { key: flow.key, state: "loading", plans: old?.plans, time: old?.time }
     studies.set(id, study)
     flow.study = study
+    // 畫面上要換成新圖的那一份，通常就是這次整理。
+    let shown = study
     try {
       study.plans = parsePlans(await generate(session, instruction + flow.input, 120))
       study.time = system.Now()
       study.state = "done"
-      // 等待期間若已開始整理更新的對話，這份就是舊的，不能蓋掉存檔。
-      if (studies.get(id) === study) saved.Set(id, { key: study.key, time: study.time, plans: study.plans })
+      // 等待期間若已開始整理更新的對話，這份就是舊的：新的已經成功就不用它；
+      // 新的還沒成功，就先交給新的顯示並存檔，免得新的失敗時連這份也看不到。
+      const latest = studies.get(id) ?? study
+      if (latest !== study && latest.state !== "done") {
+        latest.plans = study.plans
+        latest.time = study.time
+        shown = latest
+      }
+      if (latest === shown) saved.Set(id, { key: study.key, time: study.time, plans: study.plans })
     } catch {
       study.state = "failed"
     }
     // 等待期間可能重新整理過，改用目前畫面上的那一份。新圖的步數不同，所以回到總覽。
     const current = flows.get(id)
-    if (current?.study === study && study.state === "done") {
+    if (current?.study === shown && study.state === "done") {
       stop(current)
       current.index = -1
       current.elapsed = 0
@@ -182,7 +191,8 @@ export default plugin.defineWindow(ctx => {
     if (old) stop(old)
     // 重新讀取時先留著原本的畫面，讀完再換，避免閃一下空白。
     const kept = old?.recent ? old : undefined
-    const flow: Flow = { steps: kept?.steps ?? [], source: kept?.source, study: restore(id), index: -1, elapsed: 0, recent: true,
+    // input 也留著：讀取失敗時舊圖還在，追問節點才有對話內容可以參考。
+    const flow: Flow = { steps: kept?.steps ?? [], source: kept?.source, input: kept?.input, study: restore(id), index: -1, elapsed: 0, recent: true,
       busy: session.busy, notice: "讀取最近對話中…" }
     flows.set(id, flow)
     changed.Fire()
@@ -237,7 +247,12 @@ export default plugin.defineWindow(ctx => {
 
   sessions.Changed.Connect(session => {
     const flow = flows.get(session.id)
-    if (!flow?.recent || sessions.Routed()?.id !== session.id) return
+    if (!flow?.recent) return
+    // 不是目前顯示的對話：只記下有回合開始過，切回來時由 render 補更新。
+    if (sessions.Routed()?.id !== session.id) {
+      if (session.busy) flow.busy = true
+      return
+    }
     if (flow.busy && !session.busy) {
       // 面板沒顯示時先不更新，避免在背景呼叫模型；busy 保持原值，等面板再顯示時由 render 補上。
       if (layout.PanelState("flow") === "visible") recent(session.id)

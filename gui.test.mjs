@@ -44,8 +44,9 @@ test("最多留兩張不同種類的圖，格式不對的略過，全部不對�
   const text = JSON.stringify(plans)
   assert.deepEqual(analysis.parsePlans(text.replace(/\}(?=,\{"kind"|\]\}$)/g, "}}")), parse(plans))
   assert.deepEqual(analysis.parsePlans(text.slice(0, -2)), parse(plans))
-  // 停在一句話中間的回覆不補，算失敗。
+  // 停在一句話中間、或某張圖還沒寫完的回覆不補，算失敗。
   assert.throws(() => analysis.parsePlans(text.slice(0, text.lastIndexOf("重試") + 1)))
+  assert.throws(() => analysis.parsePlans('{"summary":"說明","views":[{"kind":"diff","lines":[" 不變","-  移除"'))
   assert.equal(parse({ ...plans, summary: "原本會登出；現在先換新（失敗才登出）" }).summary, "原本會登出；現在先換新（失敗才登出）")
   // 存檔讀回來會再檢查一次，結果要和第一次相同。
   assert.deepEqual(parse(parse(plans)), parse(plans))
@@ -137,7 +138,7 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
     delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
   })
   let panel, action, onChange, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, cache = {}, fired = 0
-  let messages = [{ type: "user", text: "目前對話" }], answer = plans, posts = 0, model, gate, busy = false, cold = 0
+  let messages = [{ type: "user", text: "目前對話" }], answer = plans, posts = 0, model, gate, busy = false, cold = 0, offline = false, asked
   // disk 模擬 Desktop 幫外掛保存的資料，重開後還在；options 是使用者在 opencode.json 填的外掛設定。
   const commands = new Map(), disk = new Map(), options = {}
   const services = {
@@ -151,7 +152,10 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
     Server: { async RequestAsync(method, path, body) {
       if (method === "POST") {
         assert.equal(path,"/api/experimental/generate/text")
-        if (body.prompt.includes("指定節點")) return { ok: true, json: { data: { text: "確認修正有效" } } }
+        if (body.prompt.includes("指定節點")) {
+          asked = body.prompt
+          return { ok: true, json: { data: { text: "確認修正有效" } } }
+        }
         posts++
         model = body.model
         if (cold) {
@@ -163,8 +167,9 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
       }
       assert.equal(method, "GET")
       assert.equal(path, "/api/session/a/message?order=desc&limit=30")
-      return { ok: true, json: { data: messages } }
+      return offline ? { ok: false } : { ok: true, json: { data: messages } }
     } },
+    Timeline: { Turns: () => [{ role: "user", text: "Desktop 手上的對話" }] },
     App: { ReducedMotion: () => reduced }, System: { Now: () => now, UtcOffset: () => 8 * 3600 },
   }
   // 啟動一次外掛；再呼叫一次就等於重開 Desktop：記憶體清空，只剩 disk 裡的存檔。
@@ -479,6 +484,53 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 12)
+  assert.ok(texts().includes("修正後重試"))
+  // 讀不到最近對話時舊圖還在，追問節點仍帶著上次讀到的對話內容，也不重新整理圖解。
+  offline = true
+  key("recent")
+  await settle()
+  assert.equal(posts, 12)
+  assert.ok(texts().some(text => text.startsWith("無法讀取最近對話")))
+  assert.ok(texts().includes("修正後重試"))
+  key("next")
+  tap("使用者")
+  await settle()
+  assert.match(asked, /第二輪/)
+  offline = false
+  // 兩次整理同時進行，先送出的成功、後送出的失敗：先送出的圖照樣顯示並存檔，步數變少時回到總覽。
+  gate = new Promise(done => slow = done)
+  messages = [{ type: "user", text: "第三輪" }]
+  key("recent")
+  await settle()
+  gate = new Promise(done => release = done)
+  messages = [{ type: "user", text: "第四輪" }]
+  key("recent")
+  await settle()
+  assert.equal(posts, 14)
+  for (let i = 0; i < 5; i++) key("next")
+  assert.equal(place(), "5 / 5")
+  answer = { summary: "第三輪的結論", views: [role] }
+  slow()
+  await settle()
+  assert.equal(place(), "總覽")
+  assert.ok(texts().includes("第三輪的結論"))
+  assert.ok(texts().some(text => text.startsWith("有新訊息，正在更新圖解…")))
+  answer = undefined
+  release()
+  await settle()
+  assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
+  assert.ok(texts().includes("第三輪的結論"))
+  assert.equal(disk.get(id).plans.summary, "第三輪的結論")
+  // 停在別的對話時才開始又結束的回合，切回來時補更新。
+  answer = plans
+  messages = [{ type: "user", text: "第五輪" }]
+  id = "b"
+  onChange({ id: "a", busy: true })
+  onChange({ id: "a", busy: false })
+  id = "a"
+  render()
+  await settle()
+  assert.equal(posts, 15)
   assert.ok(texts().includes("修正後重試"))
   panel.onClose({ sessionId: id })
   assert.equal(render()[1].text, "讀取最近對話")
