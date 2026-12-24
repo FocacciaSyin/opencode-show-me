@@ -5,11 +5,16 @@ export function parseSteps(code: string) {
     steps.every(s => s.length <= 60 && !/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(s)) ? steps : []
 }
 
-// 遮蔽常見金鑰，並把控制字元換成空白；保留原本的空白，縮排才不會跑掉。
+// 遮蔽常見金鑰，並把控制字元換成空白；保留換行與原本的空白，段落和縮排才不會跑掉。
 export function redact(text: string) {
   return text.replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*/gi, "[遮蔽]")
     .replace(/(?:bearer\s+|(?:token|password|api[_-]?key|secret)["']?\s*[:=]\s*["']?)[^\s"',}]+|(?:sk-|ghp_|github_pat_)[\w-]{8,}/gi, "[遮蔽]")
-    .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u202a-\u202e\u2066-\u2069]/g, " ")
+}
+
+// 交給模型的訊息內容：保留換行與程式碼區塊，模型才看得出原本的結構；太長的只留開頭。
+function body(text: string, limit: number) {
+  return redact(text).replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim().slice(0, limit)
 }
 
 export function excerpt(text: string, limit = 80) {
@@ -58,11 +63,11 @@ export type Message = {
 }
 
 export function context(messages: Message[]) {
-  return messages.slice(0, 30).reverse().flatMap(m => {
-    if (m.type === "user") return ["提問：" + excerpt(m.text ?? "")]
+  return messages.slice(0, 100).reverse().flatMap(m => {
+    if (m.type === "user") return ["提問：" + body(m.text ?? "", 2000)]
     if (m.type !== "assistant" || !m.time?.completed) return []
     return (m.content ?? []).flatMap(c => c.type === "text" && c.text ?
-      ["助手：" + excerpt(c.text, 1000)] : c.type === "tool" && c.name ?
+      ["助手：" + body(c.text, 4000)] : c.type === "tool" && c.name ?
         [`工具：${excerpt(c.name)} ${c.state?.status}`] : [])
   }).join("\n").slice(-16000)
 }

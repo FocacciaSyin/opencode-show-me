@@ -7,59 +7,42 @@ import * as steps from "./gui/steps.ts"
 import * as analysis from "./gui/analysis.ts"
 
 const { activity, parseSteps, chart, latestDiagram, keyHint, context, digest, clock } = steps
-const role = { kind:"role", title:"登入互動", nodes:["使用者","網站","資料庫"], edges:[[0,1,"送出帳密"],[1,2,"查詢帳號"],[1,0,"登入結果"]], frames:[] }
-const flow = { kind:"flow", nodes:["驗證","修正","發佈"], decision:0,
-  edges:[[0,1,"失敗"],[1,0,"重試"],[0,2,"通過"]], frames:[[0,"failed"],[1,"done"]] }
-const plans = { summary:"修正後重試", views:[role, flow] }
-const parse = value => analysis.parsePlans(JSON.stringify(value))
+// 模型回覆的圖解：一句結論、一張圖、一個表格。
+const plan = "修正後重試就會通過。\n\n```mermaid\nflowchart TD\nA[驗證] -->|失敗| B[修正]\nB --> A\n```\n\n| 版本 | 行為 |\n|---|---|\n| 之前 | 直接寫入 |"
 
-test("概念示意逐條講解，不將假設的分支標成完成", () => {
-  const [r, p] = parse({ ...plans, views: [role, { ...flow, frames: [], explanations: ["找出問題","確認修正","通過才能發佈"] }] }).views
-  assert.deepEqual(analysis.lesson(p,2),{title:"概念示意｜驗證 → 發佈",detail:"通過才能發佈"})
-  const source = analysis.drawPlan(p,2)
-  assert.match(source,/linkStyle 2/)
-  assert.doesNotMatch(source,/linkStyle [01]/)
-  assert.match(analysis.drawPlan(r,1),/^sequenceDiagram\nparticipant N0 as 使用者[\s\S]*rect rgba.*\nN1->>N2: 查詢帳號/)
-  assert.equal(analysis.stepsOf(r), 3)
+test("模型的圖解原樣保留文字、表格與程式碼區塊，遮蔽金鑰，拿掉圖片與連結", () => {
+  const { tidy } = analysis
+  assert.equal(tidy(plan), plan)
+  assert.equal(tidy("結論\r\n\r\n```text\r\non(save)\r\n  if 沒變\r\n    return\r\n```"), "結論\n\n```text\non(save)\n  if 沒變\n    return\n```")
+  // 整份回覆多包一層 markdown 區塊時拆掉。
+  assert.equal(tidy("```markdown\n結論\n\n- 重點\n```"), "結論\n\n- 重點")
+  assert.equal(tidy("金鑰 token=abc123 ![圖](https://example.com/a.png) 見[文件](https://example.com) 與 list[i](x)"),
+    "金鑰 [遮蔽]  見文件 與 list[i](x)")
+  // 太長的回覆截斷後補上沒關的程式碼區塊。
+  const long = tidy("```text\n" + "行\n".repeat(5000))
+  assert.equal(long.length, 8004)
+  assert.ok(long.endsWith("\n```"))
+  // Mermaid 圖帶有設定指令、點擊動作、HTML 或網址時改成文字，不畫圖；換行標籤換成空白後照常畫。
+  for (const bad of ["%%{init: {}}%%\nflowchart TD\nA --> B", "flowchart TD\nA --> B\nclick A callback",
+    "flowchart TD\nA[<img src=x>] --> B", "flowchart TD\nA[https://example.com] --> B"])
+    assert.equal(tidy("前言\n\n```mermaid\n" + bad + "\n```"), "前言\n\n```text\n" + bad + "\n```")
+  assert.equal(tidy("```mermaid\nflowchart TD\nA[第一行<br/>第二行] <--> B\n```"), "```mermaid\nflowchart TD\nA[第一行 第二行] <--> B\n```")
+  // 存檔讀回來會再整理一次，結果要相同。
+  for (const text of [plan, long]) assert.equal(tidy(tidy(text)), tidy(text))
+  for (const empty of ["", "  \n ", undefined, 5, "![圖](https://example.com/a.png)"]) assert.throws(() => tidy(empty))
 })
 
-test("重試保留分支，未走過的路徑不標亮，總覽不標亮任何一步", () => {
-  const [, p] = parse(plans).views
-  const graph = analysis.drawPlan(p,1)
-  assert.match(graph,/N0\{"驗證"\}/)
-  assert.match(graph,/N1 -->\|重試\| N0/)
-  assert.match(graph,/linkStyle 0 stroke:#d46767/)
-  assert.doesNotMatch(graph,/linkStyle 2/)
-  assert.equal(analysis.stepsOf(p), 2)
-  assert.match(analysis.drawPlan(p),/linkStyle 0 stroke:#d46767,stroke-width:2px\nlinkStyle 1 stroke:#369b79,stroke-width:2px$/)
-  assert.doesNotMatch(context([{type:"assistant",time:{completed:1},content:[{type:"reasoning",text:"內部"},{type:"text",text:"token=秘密"}]}]),/內部|秘密/)
-})
-
-test("最多留兩張不同種類的圖，格式不對的略過，全部不對才算失敗", () => {
-  const bad = { ...flow, frames: [[3,"done"]] }
-  assert.deepEqual(parse({ ...plans, views: [bad, role, role, flow, { kind:"steps", lines:["甲","乙"] }] }).views.map(v => v.kind), ["role", "flow"])
-  assert.throws(() => parse({ summary: "無", views: [bad] }))
-  assert.throws(() => parse({ summary: "", views: [role] }))
-  // 模型多寫右括號或少寫結尾時，補正後照常使用；結論保留標點。
-  const text = JSON.stringify(plans)
-  assert.deepEqual(analysis.parsePlans(text.replace(/\}(?=,\{"kind"|\]\}$)/g, "}}")), parse(plans))
-  assert.deepEqual(analysis.parsePlans(text.slice(0, -2)), parse(plans))
-  // 停在一句話中間、或某張圖還沒寫完的回覆不補，算失敗。
-  assert.throws(() => analysis.parsePlans(text.slice(0, text.lastIndexOf("重試") + 1)))
-  assert.throws(() => analysis.parsePlans('{"summary":"說明","views":[{"kind":"diff","lines":[" 不變","-  移除"'))
-  assert.equal(parse({ ...plans, summary: "原本會登出；現在先換新（失敗才登出）" }).summary, "原本會登出；現在先換新（失敗才登出）")
-  // 存檔讀回來會再檢查一次，結果要和第一次相同。
-  assert.deepEqual(parse(parse(plans)), parse(plans))
-})
-
-test("前後對照、檔案分工與判斷步驟保留縮排，遮蔽金鑰並限制行數", () => {
-  const view = (kind, lines) => parse({ summary: "說明", views: [{ kind, lines }] }).views[0]
-  assert.deepEqual(view("diff", ["不變", "+  新增 token=abc123", "-\t移除", "x".repeat(80)]).lines,
-    [" 不變", "+  新增 [遮蔽]", "-  移除", " " + "x".repeat(63)])
-  assert.deepEqual(view("tree", ["src/", "│   └── b.ts  # 畫面"]).lines, ["src/", "│   └── b.ts  # 畫面"])
-  assert.deepEqual(view("steps", ["如果沒有新訊息", "  顯示上次的圖"]).lines, ["如果沒有新訊息", "  顯示上次的圖"])
-  assert.equal(analysis.stepsOf(view("steps", ["甲", "乙"])), 1)
-  for (const lines of [["只有一行"], Array(15).fill("行"), ["", "  "], ["甲", 2]]) assert.throws(() => view("steps", lines))
+test("交給模型的對話保留換行與程式碼區塊，遮蔽金鑰，不含思考內容與工具結果", () => {
+  const text = context([
+    { type:"assistant", time:{completed:1}, content:[{type:"reasoning",text:"內部"},
+      {type:"tool",name:"read",state:{status:"completed",content:"檔案內容"}},
+      {type:"text",text:"改法：  \n\n\n\n```ts\nif (a) {\n  b()\n}\n```\ntoken=秘密"}] },
+    { type:"user", text:"第一行\n第二行 " + "長".repeat(3000) },
+  ])
+  assert.match(text, /^提問：第一行\n第二行 長+\n工具：read completed\n助手：改法：\n\n```ts\nif \(a\) \{\n  b\(\)\n\}\n```\n\[遮蔽\]$/)
+  assert.doesNotMatch(text, /內部|秘密|檔案內容/)
+  // 太長的提問只留開頭 2000 字。
+  assert.equal(text.split("\n")[1].length, 2000 - "第一行\n".length)
 })
 
 test("識別值只隨內容改變，整理時間跨日加上日期，畫圖模型填錯時用目前模型", () => {
@@ -138,7 +121,7 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
     delay(seconds, fn) { jobs.add(fn); return { cancel: () => jobs.delete(fn) } },
   })
   let panel, action, onChange, now = 0, id = "a", reduced = false, state = "visible", unbound = "", memo, cache = {}, fired = 0
-  let messages = [{ type: "user", text: "目前對話" }], answer = plans, posts = 0, model, gate, busy = false, cold = 0, offline = false, asked
+  let messages = [{ type: "user", text: "目前對話" }], answer = plan, posts = 0, model, prompt, gate, busy = false, cold = 0, offline = false
   // disk 模擬 Desktop 幫外掛保存的資料，重開後還在；options 是使用者在 opencode.json 填的外掛設定。
   const commands = new Map(), disk = new Map(), options = {}
   const services = {
@@ -152,24 +135,21 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
     Server: { async RequestAsync(method, path, body) {
       if (method === "POST") {
         assert.equal(path,"/api/experimental/generate/text")
-        if (body.prompt.includes("指定節點")) {
-          asked = body.prompt
-          return { ok: true, json: { data: { text: "確認修正有效" } } }
-        }
         posts++
         model = body.model
+        prompt = body.prompt
         if (cold) {
           cold--
           return { ok: false, status: 404, json: { _tag: "ModelNotFoundError" } }
         }
         await gate
-        return answer ? { ok: true, json: { data: { text: JSON.stringify(answer) } } } : { ok: false }
+        return answer === undefined ? { ok: false } : { ok: true, json: { data: { text: answer } } }
       }
       assert.equal(method, "GET")
-      assert.equal(path, "/api/session/a/message?order=desc&limit=30")
+      assert.equal(path, "/api/session/a/message?order=desc&limit=100")
       return offline ? { ok: false } : { ok: true, json: { data: messages } }
     } },
-    Timeline: { Turns: () => [{ role: "user", text: "Desktop 手上的對話" }] },
+    Timeline: { Turns: () => [] },
     App: { ReducedMotion: () => reduced }, System: { Now: () => now, UtcOffset: () => 8 * 3600 },
   }
   // 啟動一次外掛；再呼叫一次就等於重開 Desktop：記憶體清空，只剩 disk 裡的存檔。
@@ -270,22 +250,25 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   const walk = item => item && typeof item === "object" ? [item, ...(item.children ?? []).flatMap(walk)] : [item]
   const all = () => walk({ children: render() })
   const texts = () => all().filter(item => typeof item === "string")
-  const charts = () => all().filter(item => item?.source).map(item => item.source)
+  const sources = () => all().filter(item => item?.source).map(item => item.source)
+  // 畫面上那份模型寫的圖解。
+  const shown = () => all().find(item => item?.key === "study")?.source
   const tap = text => all().find(item => item?.onPress && item.text === text).onPress()
-  const place = () => render()[0].children.at(-1)
   const more = () => all().find(item => item?.key === "more")
   const key = name => commands.get(name).run()
+  const log = '```mermaid\nflowchart TD\nS0["目前對話"]\n```'
 
   // 打開面板就自動整理；等待期間先顯示操作紀錄。設定的模型填錯時用目前對話的模型。
-  let release
+  let release, slow
   gate = new Promise(done => release = done)
   options.summaryModel = { id: "少了供應商" }
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 1)
   assert.deepEqual(model, { providerID: "demo", id: "demo" })
+  assert.match(prompt, /對話：\n提問：目前對話$/)
   assert.ok(texts().includes("正在整理圖解…"))
-  assert.deepEqual(charts(), ['```mermaid\nflowchart TD\nS0["目前對話"]\n```'])
+  assert.deepEqual(sources(), [log])
   assert.equal(more(), undefined)
   // 整理到一半進指定流程再返回、連按重新整理，都只呼叫一次模型。
   action.run({ sessionId: id, code: "開始\n完成" })
@@ -296,64 +279,20 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   release()
   await settle()
   assert.equal(posts, 1)
-  // 兩張圖一起顯示：總覽不標亮、不自動播放，並標出結論與整理時間。
-  assert.equal(jobs.size, 0)
-  assert.equal(place(), "總覽")
-  assert.ok(texts().includes("修正後重試"))
+  // 模型寫的圖解原樣顯示，並標出整理時間。最近對話沒有步驟，播放相關的按鍵不作用，留給輸入框。
+  assert.equal(shown(), plan)
   assert.ok(texts().some(text => /^整理於 \d\d:\d\d$/.test(text)))
-  assert.deepEqual(texts().filter(text => /^(角色圖|流程圖)/.test(text)), ["角色圖｜登入互動", "流程圖"])
-  assert.equal(charts().length, 2)
-  assert.match(charts()[0], /sequenceDiagram\nparticipant N0 as 使用者/)
-  assert.doesNotMatch(charts()[0], /rect/)
-  assert.match(charts()[1], /flowchart TD[\s\S]*linkStyle 0 stroke:#d46767,stroke-width:2px\nlinkStyle 1/)
-  assert.doesNotMatch(charts()[1], /^style N/m)
-  assert.equal(render()[3], "Alt+Shift ＋ P 播放、N 下一步、S 重播、U 重新整理")
-  // 逐步看：從角色圖一路走到流程圖，說明只出現在正在講的那張。
-  assert.equal(key("prev"), false)
-  key("next")
-  assert.equal(place(), "1 / 5")
-  assert.match(charts()[0], /rect rgba.*\nN0->>N1: 送出帳密/)
-  assert.ok(texts().includes("概念示意｜使用者 → 網站"))
-  key("next")
-  key("next")
-  key("next")
-  assert.equal(place(), "4 / 5")
-  assert.doesNotMatch(charts()[0], /rect/)
-  assert.match(charts()[1], /linkStyle 0 stroke:#d46767,stroke-width:4px/)
-  assert.doesNotMatch(charts()[1], /linkStyle 1/)
-  assert.ok(texts().includes("失敗｜驗證 → 修正"))
-  assert.ok(!texts().includes("概念示意｜使用者 → 網站"))
-  // 追問正在講的那張圖的節點；換步後清掉解說。
-  tap("驗證")
-  await settle()
-  assert.ok(texts().includes("驗證｜確認修正有效"))
-  key("next")
-  assert.ok(!texts().includes("驗證｜確認修正有效"))
-  assert.equal(place(), "5 / 5")
-  assert.equal(key("next"), false)
-  assert.equal(render()[3], "Alt+Shift ＋ B 上一步、S 重播、U 重新整理")
-  // 播放每五秒前進一步；上一步可以退回總覽。
-  key("replay")
-  assert.equal(place(), "1 / 5")
-  tick(5000)
-  assert.equal(place(), "2 / 5")
-  key("play")
+  assert.equal(render()[2], "Alt+Shift ＋ U 重新整理")
+  for (const name of ["prev", "play", "next", "replay"]) assert.equal(key(name), false)
   assert.equal(jobs.size, 0)
-  key("prev")
-  key("prev")
-  assert.equal(place(), "總覽")
-  key("play")
-  assert.equal(place(), "1 / 5")
-  key("play")
-  key("prev")
   // 操作紀錄收在「更多」，展開才畫。
   assert.equal(more().open, false)
   assert.equal(more().title, "更多：操作紀錄")
   more().onToggle()
   assert.equal(more().open, true)
-  assert.equal(charts()[2], '```mermaid\nflowchart TD\nS0["目前對話"]\n```')
+  assert.deepEqual(sources(), [plan, log])
   more().onToggle()
-  assert.equal(charts().length, 2)
+  assert.deepEqual(sources(), [plan])
   // 沒有新訊息就沿用：關閉再打開、重新整理、重開 Desktop 都不再呼叫模型；存檔不含對話原文。
   panel.onClose({ sessionId: id })
   panel.onFocus({ sessionId: id })
@@ -364,27 +303,21 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 1)
-  assert.ok(texts().includes("修正後重試"))
-  assert.equal(charts().length, 2)
+  assert.equal(shown(), plan)
   assert.doesNotMatch(JSON.stringify([...disk]), /目前對話/)
-  // 有新訊息：先顯示舊圖，整理好再換成新的。更新期間停在舊圖最後一步，新圖步數較少也回到總覽。
+  // 有新訊息：先顯示舊圖，整理好再換成新的。
+  const next = "改成存檔沿用。\n\n```diff\n 打開面板\n-  每次都重新整理\n+  沒有新訊息就沿用\n```"
   gate = new Promise(done => release = done)
-  answer = { summary: "改成存檔", views: [{ kind:"diff", title:"何時重新整理", lines:[" 打開面板", "-  每次都重新整理", "+  沒有新訊息就沿用"] }] }
+  answer = next
   messages = [{ type: "user", text: "換個主題" }]
   key("recent")
   await settle()
   assert.equal(posts, 2)
-  assert.ok(texts().includes("修正後重試"))
+  assert.equal(shown(), plan)
   assert.ok(texts().some(text => text.startsWith("有新訊息，正在更新圖解…")))
-  for (let i = 0; i < 5; i++) key("next")
-  assert.equal(place(), "5 / 5")
   release()
   await settle()
-  assert.equal(place(), "總覽")
-  assert.ok(texts().includes("改成存檔"))
-  assert.ok(texts().includes("前後對照｜何時重新整理"))
-  assert.equal(all().find(item => item?.content).content, " 打開面板\n-  每次都重新整理\n+  沒有新訊息就沿用")
-  assert.equal(charts().length, 0)
+  assert.equal(shown(), next)
   // 整理失敗時保留舊圖；重新取得焦點不重試，按重新整理才重試，並改用設定指定的模型。
   answer = undefined
   messages = [{ type: "user", text: "新的對話" }]
@@ -392,34 +325,41 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   await settle()
   assert.equal(posts, 3)
   assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
-  assert.ok(texts().includes("改成存檔"))
+  assert.equal(shown(), next)
   panel.onFocus({ sessionId: id })
   await settle()
   assert.equal(posts, 3)
-  options.summaryModel = { providerID: "claude-agent", id: "sonnet" }
-  answer = plans
+  // 模型只回空白也算失敗，不會把舊圖換成空白。
+  answer = "  \n"
   key("recent")
   await settle()
   assert.equal(posts, 4)
+  assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
+  assert.equal(shown(), next)
+  options.summaryModel = { providerID: "claude-agent", id: "sonnet" }
+  answer = plan
+  key("recent")
+  await settle()
+  assert.equal(posts, 5)
   assert.deepEqual(model, { providerID: "claude-agent", id: "sonnet" })
-  assert.ok(texts().includes("修正後重試"))
+  assert.equal(shown(), plan)
   // 回合進行中不整理；結束時面板沒顯示也不整理，再顯示時補上。
   busy = true
   messages = [{ type: "user", text: "再一個對話" }]
   key("recent")
   await settle()
-  assert.equal(posts, 4)
+  assert.equal(posts, 5)
   assert.ok(texts().some(text => text.startsWith("回合結束後更新圖解。")))
   busy = false
   state = "listed"
   onChange({ id, busy })
   render()
   await settle()
-  assert.equal(posts, 4)
+  assert.equal(posts, 5)
   state = "visible"
   render()
   await settle()
-  assert.equal(posts, 5)
+  assert.equal(posts, 6)
   // 面板顯示時，回合一結束就更新。
   busy = true
   onChange({ id, busy })
@@ -427,27 +367,27 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   busy = false
   onChange({ id, busy })
   await settle()
-  assert.equal(posts, 6)
+  assert.equal(posts, 7)
   // 助手回覆附的圖收在「更多」的原圖。
   assert.equal(more().title, "更多：原圖、操作紀錄")
   more().onToggle()
-  assert.ok(charts().includes("```mermaid\nflowchart TD\nA --> B\n```"))
+  assert.ok(sources().includes("```mermaid\nflowchart TD\nA --> B\n```"))
+  more().onToggle()
   // Desktop 剛啟動時可能回「找不到模型」：等一下再試，最多兩次，成功就不算失敗。
   cold = 2
   messages = [{ type: "user", text: "剛啟動" }]
   key("recent")
   await settle()
-  assert.equal(posts, 7)
+  assert.equal(posts, 8)
   tick(1500)
   await settle()
   tick(1500)
   await settle()
-  assert.equal(posts, 9)
+  assert.equal(posts, 10)
   assert.equal(jobs.size, 0)
   assert.ok(!texts().some(text => text.startsWith("圖解整理失敗")))
-  assert.ok(texts().includes("修正後重試"))
+  assert.equal(shown(), plan)
   // 兩次整理同時進行，後送出的先完成：較慢的舊結果不能蓋掉畫面和存檔，重開後也不必再呼叫模型。
-  let slow
   gate = new Promise(done => slow = done)
   messages = [{ type: "user", text: "第一輪" }]
   key("recent")
@@ -456,48 +396,45 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   messages = [{ type: "user", text: "第二輪" }]
   key("recent")
   await settle()
-  assert.equal(posts, 11)
-  answer = { ...plans, summary: "第二輪的結論" }
+  assert.equal(posts, 12)
+  answer = "第二輪的圖解"
   release()
   await settle()
-  answer = { ...plans, summary: "第一輪的結論" }
+  answer = "第一輪的圖解"
   slow()
   await settle()
-  assert.ok(texts().includes("第二輪的結論"))
-  assert.equal(disk.get(id).plans.summary, "第二輪的結論")
+  assert.equal(shown(), "第二輪的圖解")
+  assert.equal(disk.get(id).text, "第二輪的圖解")
   boot()
   panel.onFocus({ sessionId: id })
   await settle()
-  assert.equal(posts, 11)
-  assert.ok(texts().includes("第二輪的結論"))
-  // 存檔損壞或整理時間異常時，面板照常畫出來：圖壞掉的重新整理，時間壞掉的只是不顯示時間。
-  answer = plans
+  assert.equal(posts, 12)
+  assert.equal(shown(), "第二輪的圖解")
+  // 存檔的整理時間異常時只是不顯示時間；舊版或損壞的存檔當作沒有，重新整理。
+  answer = plan
   disk.set(id, { ...disk.get(id), time: 1e20 })
   boot()
   panel.onFocus({ sessionId: id })
   await settle()
-  assert.equal(posts, 11)
-  assert.ok(texts().includes("第二輪的結論"))
+  assert.equal(posts, 12)
+  assert.equal(shown(), "第二輪的圖解")
   assert.ok(!texts().some(text => text.includes("整理於")))
-  disk.set(id, { key: disk.get(id).key, time: 1, plans: { summary: "壞掉的存檔", views: [{ kind: "flow" }] } })
+  disk.set(id, { key: disk.get(id).key, time: 1, plans: { summary: "舊版存檔", views: [] } })
   boot()
   panel.onFocus({ sessionId: id })
   await settle()
-  assert.equal(posts, 12)
-  assert.ok(texts().includes("修正後重試"))
-  // 讀不到最近對話時舊圖還在，追問節點仍帶著上次讀到的對話內容，也不重新整理圖解。
+  assert.equal(posts, 13)
+  assert.equal(shown(), plan)
+  // 讀不到最近對話、也沒有操作紀錄可畫時，上次的圖解還在，不重新整理。
   offline = true
   key("recent")
   await settle()
-  assert.equal(posts, 12)
+  assert.equal(posts, 13)
   assert.ok(texts().some(text => text.startsWith("無法讀取最近對話")))
-  assert.ok(texts().includes("修正後重試"))
-  key("next")
-  tap("使用者")
-  await settle()
-  assert.match(asked, /第二輪/)
+  assert.equal(shown(), plan)
+  assert.equal(more(), undefined)
   offline = false
-  // 兩次整理同時進行，先送出的成功、後送出的失敗：先送出的圖照樣顯示並存檔，步數變少時回到總覽。
+  // 兩次整理同時進行，先送出的成功、後送出的失敗：先送出的圖解照樣顯示並存檔。
   gate = new Promise(done => slow = done)
   messages = [{ type: "user", text: "第三輪" }]
   key("recent")
@@ -506,23 +443,20 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   messages = [{ type: "user", text: "第四輪" }]
   key("recent")
   await settle()
-  assert.equal(posts, 14)
-  for (let i = 0; i < 5; i++) key("next")
-  assert.equal(place(), "5 / 5")
-  answer = { summary: "第三輪的結論", views: [role] }
+  assert.equal(posts, 15)
+  answer = "第三輪的圖解"
   slow()
   await settle()
-  assert.equal(place(), "總覽")
-  assert.ok(texts().includes("第三輪的結論"))
+  assert.equal(shown(), "第三輪的圖解")
   assert.ok(texts().some(text => text.startsWith("有新訊息，正在更新圖解…")))
   answer = undefined
   release()
   await settle()
   assert.ok(texts().some(text => text.startsWith("圖解整理失敗")))
-  assert.ok(texts().includes("第三輪的結論"))
-  assert.equal(disk.get(id).plans.summary, "第三輪的結論")
+  assert.equal(shown(), "第三輪的圖解")
+  assert.equal(disk.get(id).text, "第三輪的圖解")
   // 停在別的對話時才開始又結束的回合，切回來時補更新。
-  answer = plans
+  answer = plan
   messages = [{ type: "user", text: "第五輪" }]
   id = "b"
   onChange({ id: "a", busy: true })
@@ -530,8 +464,8 @@ test("原生面板：指定流程的播放與按鍵，最近對話的圖解、�
   id = "a"
   render()
   await settle()
-  assert.equal(posts, 15)
-  assert.ok(texts().includes("修正後重試"))
+  assert.equal(posts, 16)
+  assert.equal(shown(), plan)
   panel.onClose({ sessionId: id })
   assert.equal(render()[1].text, "讀取最近對話")
   assert.equal(render()[2], "Alt+Shift ＋ U 讀取")
