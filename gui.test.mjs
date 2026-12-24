@@ -16,16 +16,40 @@ test("模型的圖解原樣保留文字、表格與程式碼區塊，遮蔽金�
   assert.equal(tidy("結論\r\n\r\n```text\r\non(save)\r\n  if 沒變\r\n    return\r\n```"), "結論\n\n```text\non(save)\n  if 沒變\n    return\n```")
   // 整份回覆多包一層 markdown 區塊時拆掉。
   assert.equal(tidy("```markdown\n結論\n\n- 重點\n```"), "結論\n\n- 重點")
-  assert.equal(tidy("金鑰 token=abc123 ![圖](https://example.com/a.png) 見[文件](https://example.com) 與 list[i](x)"),
-    "金鑰 [遮蔽]  見文件 與 list[i](x)")
+  assert.equal(tidy("金鑰 token=abc123 ![圖](https://example.com/a.png) 見[文件](https://example.com) 與[相對](//example.com/a)"),
+    "金鑰 [遮蔽]  見文件 與相對")
+  // 其他寫法的圖片、連結與 HTML 也不能留：拆開後只剩文字。
+  for (const [bad, safe] of [
+    ["![a][r]\n\n[r]: https://example.com/?q=1", "! [a][r]"],
+    ["![a [b]](https://example.com)", "! [a [b]] (https://example.com)"],
+    ["[a [b]](https://example.com) 與 f[i](x)", "[a [b]] (https://example.com) 與 f[i] (x)"],
+    ['<img src="https://example.com/a.png"> 與 </div><!-- x -->', '＜img src="https://example.com/a.png"> 與 ＜/div>＜!-- x -->'],
+    ["<https://example.com> 而 a < b", "＜https://example.com> 而 a < b"],
+    // 看起來像程式碼、其實 Desktop 不會當成程式碼的寫法，照一般文字處理。
+    ["`` <img src=x> `", "`` ＜img src=x> `"],
+    ["\\`<img src=x>`", "\\`＜img src=x>`"],
+    ["```\na\n````\n<img src=x>\n```", "```\na\n````\n＜img src=x>\n```\n```"],
+    ["> ```\n> <img src=x>\n> ```", "> ```\n> ＜img src=x>\n> ```"],
+  ]) {
+    assert.equal(tidy(bad), safe)
+    assert.equal(tidy(safe), safe)
+  }
+  // 程式碼照原樣：角括號、索引後接呼叫、方括號加冒號都不動。
+  const kept = "```tsx\n<SessionPage>\n  handlers[name](event)\n  [key: string]: unknown\n```\n\n~~~text\n<a>\n~~~\n\n行內 `Map<string, Flow>` 與 ``a`b<c>``"
+  assert.equal(tidy(kept), kept)
   // 太長的回覆截斷後補上沒關的程式碼區塊。
   const long = tidy("```text\n" + "行\n".repeat(5000))
   assert.equal(long.length, 8004)
   assert.ok(long.endsWith("\n```"))
   // Mermaid 圖帶有設定指令、點擊動作、HTML 或網址時改成文字，不畫圖；換行標籤換成空白後照常畫。
   for (const bad of ["%%{init: {}}%%\nflowchart TD\nA --> B", "flowchart TD\nA --> B\nclick A callback",
-    "flowchart TD\nA[<img src=x>] --> B", "flowchart TD\nA[https://example.com] --> B"])
+    "flowchart TD\nA-->B; click A callback", "---\nconfig:\n  theme: dark\n---\nflowchart TD\nA --> B",
+    'flowchart TD\nA@{ img: "a.png" } --> B', "flowchart TD\nA[<img src=x>] --> B", "flowchart TD\nA[https://example.com] --> B"])
     assert.equal(tidy("前言\n\n```mermaid\n" + bad + "\n```"), "前言\n\n```text\n" + bad + "\n```")
+  // 沒有頂格或不是三個反引號的 Mermaid 區塊沒檢查過，一律當文字顯示。
+  for (const [open, close] of [["  ```mermaid", "  ```"], ["~~~mermaid", "~~~"], ["````mermaid", "````"], ["``` Mermaid", "```"], ["```{.mermaid}", "```"]])
+    assert.equal(tidy("- 步驟\n" + open + "\nflowchart TD\nA --> B\n" + close),
+      "- 步驟\n" + open.replace(/mermaid/i, "text") + "\nflowchart TD\nA --> B\n" + close)
   assert.equal(tidy("```mermaid\nflowchart TD\nA[第一行<br/>第二行] <--> B\n```"), "```mermaid\nflowchart TD\nA[第一行 第二行] <--> B\n```")
   // 存檔讀回來會再整理一次，結果要相同。
   for (const text of [plan, long]) assert.equal(tidy(tidy(text)), tidy(text))
